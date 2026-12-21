@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -43,7 +44,18 @@ app.use((req, res, next) => {
   next();
 });
 
-const SUPABASE_TARGET_URL = (process.env.VITE_SUPABASE_URL || 'https://pjzhpweddmrnzkvigehg.supabase.co').replace(/\/+$/, '');
+const DEFAULT_SUPABASE_URL = 'https://frrxpctbmwprwiyejibg.supabase.co';
+const rawSupabaseTargetUrl = (
+  process.env.VITE_SUPABASE_URL ||
+  process.env.SUPABASE_URL ||
+  DEFAULT_SUPABASE_URL
+)
+  .trim()
+  .replace(/^["']|["']$/g, '')
+  .replace(/\/+$/, '');
+const SUPABASE_TARGET_URL = rawSupabaseTargetUrl.startsWith('http')
+  ? rawSupabaseTargetUrl
+  : `https://${rawSupabaseTargetUrl}`;
 
 // Same-origin Supabase Reverse Proxy (handles ISP/DNS/firewall blocks or browser CORS issues on *.supabase.co)
 app.use('/api/supabase-proxy', express.raw({ type: '*/*', limit: '50mb' }), async (req, res) => {
@@ -102,6 +114,7 @@ app.use('/api/supabase-proxy', express.raw({ type: '*/*', limit: '50mb' }), asyn
     return res.status(502).json({
       message: `Supabase (${SUPABASE_TARGET_URL}) tidak dapat dijangkau (${causeMsg}). Pastikan project Supabase aktif / tidak di-pause.`,
       error: causeMsg,
+      targetUrl: SUPABASE_TARGET_URL,
     });
   }
 });

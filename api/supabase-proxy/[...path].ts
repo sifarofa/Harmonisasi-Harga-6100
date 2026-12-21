@@ -1,11 +1,19 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-const SUPABASE_TARGET_URL = (
-  process.env.VITE_SUPABASE_URL || 'https://pjzhpweddmrnzkvigehg.supabase.co'
+const DEFAULT_SUPABASE_URL = 'https://frrxpctbmwprwiyejibg.supabase.co';
+
+const rawTargetUrl = (
+  process.env.VITE_SUPABASE_URL ||
+  process.env.SUPABASE_URL ||
+  DEFAULT_SUPABASE_URL
 )
   .trim()
   .replace(/^["']|["']$/g, '')
   .replace(/\/+$/, '');
+
+const SUPABASE_TARGET_URL = rawTargetUrl.startsWith('http')
+  ? rawTargetUrl
+  : `https://${rawTargetUrl}`;
 
 export const config = {
   api: {
@@ -112,6 +120,7 @@ export default async function handler(
       JSON.stringify({
         message: `Supabase (${SUPABASE_TARGET_URL}) tidak dapat dijangkau (${causeMsg}). Pastikan project Supabase aktif / tidak di-pause.`,
         error: causeMsg,
+        targetUrl: SUPABASE_TARGET_URL,
       })
     );
   }

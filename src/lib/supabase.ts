@@ -7,45 +7,143 @@ import { IhkCompleteDataset } from '../types/ihk';
 import { HpbsDataset, HpbsRespondentRecord } from '../types/hpbs';
 import { DEFAULT_REGIONS } from '../data/initialData';
 
-// 1. Environment Variables Configuration with Graceful Fallback
-const rawSupaUrl = (
-  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_SUPABASE_URL) ||
-  'https://pjzhpweddmrnzkvigehg.supabase.co'
-)
-  .toString()
-  .trim()
-  .replace(/^["']|["']$/g, '')
-  .replace(/\/+$/, '');
+// 1. Environment Variables Configuration (consistent runtime/build reading)
+const DEFAULT_SUPABASE_URL = 'https://frrxpctbmwprwiyejibg.supabase.co';
+const envObj: Record<string, any> =
+  typeof import.meta !== 'undefined' && (import.meta as any).env
+    ? (import.meta as any).env
+    : {};
+
+function cleanEnvValue(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/^["']|["']$/g, '');
+}
+
+const rawSupaUrl = (cleanEnvValue(envObj.VITE_SUPABASE_URL) || DEFAULT_SUPABASE_URL).replace(
+  /\/+$/,
+  ''
+);
 
 export const SUPABASE_URL = rawSupaUrl.startsWith('http')
   ? rawSupaUrl
   : `https://${rawSupaUrl}`;
 
-export const SUPABASE_ANON_KEY = (
-  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_SUPABASE_ANON_KEY) ||
-  'sb_publishable_8s26cuw_eEHc9PqGlKbD0Q_B4wTtg1m'
-)
-  .toString()
-  .trim()
-  .replace(/^["']|["']$/g, '');
+export const SUPABASE_ANON_KEY =
+  cleanEnvValue(envObj.VITE_SUPABASE_ANON_KEY) ||
+  cleanEnvValue(envObj.VITE_SUPABASE_PUBLISHABLE_KEY) ||
+  '';
+
+// Detect common env var typos (e.g. VITE_SUPABASE_ANO instead of VITE_SUPABASE_ANON_KEY)
+const detectedTypoKeys = Object.keys(envObj).filter((k) => {
+  const upper = k.toUpperCase();
+  return (
+    upper.startsWith('VITE_SUPA') &&
+    upper !== 'VITE_SUPABASE_URL' &&
+    upper !== 'VITE_SUPABASE_ANON_KEY' &&
+    upper !== 'VITE_SUPABASE_PUBLISHABLE_KEY'
+  );
+});
+
+export const SUPABASE_URL_SOURCE: 'env' | 'default' = cleanEnvValue(envObj.VITE_SUPABASE_URL)
+  ? 'env'
+  : 'default';
 
 export const isSupabaseConfigured = Boolean(
   SUPABASE_URL &&
-  SUPABASE_ANON_KEY &&
-  !SUPABASE_URL.includes('placeholder')
+    SUPABASE_ANON_KEY &&
+    !SUPABASE_URL.includes('placeholder') &&
+    !SUPABASE_ANON_KEY.includes('placeholder')
 );
 
+export const SUPABASE_CONFIG_ISSUE: string | null = !isSupabaseConfigured
+  ? detectedTypoKeys.length > 0
+    ? `VITE_SUPABASE_ANON_KEY belum terbaca (terdeteksi nama variabel mirip/typo: ${detectedTypoKeys.join(', ')}). Gunakan VITE_SUPABASE_ANON_KEY atau VITE_SUPABASE_PUBLISHABLE_KEY lalu redeploy.`
+    : `VITE_SUPABASE_ANON_KEY (atau VITE_SUPABASE_PUBLISHABLE_KEY) belum diisi untuk ${SUPABASE_URL}. Isi secret/env lalu redeploy.`
+  : null;
+
 if (!isSupabaseConfigured) {
+  console.warn(`[Supabase] Konfigurasi belum lengkap: ${SUPABASE_CONFIG_ISSUE}`);
+} else if (detectedTypoKeys.length > 0) {
   console.warn(
-    '[Supabase] Peringatan: Variabel VITE_SUPABASE_URL atau VITE_SUPABASE_ANON_KEY belum terisi. Aplikasi berjalan dalam mode proteksi lokal (IndexedDB & LocalStorage).'
+    `[Supabase] Peringatan: Terdeteksi variabel env yang mungkin typo: ${detectedTypoKeys.join(', ')}`
   );
+}
+
+export interface SupabaseDiagnostic {
+  status?: number;
+  statusText?: string;
+  code?: string;
+  message?: string;
+  url: string;
+  transport: 'direct' | 'proxy' | 'unconfigured';
+  timestamp: string;
 }
 
 // Smart fetch: tries direct Supabase first; if blocked by ISP/DNS/firewall/CORS (TypeError: Failed to fetch),
 // transparently falls back to same-origin proxy `/api/supabase-proxy/*`.
 let preferSupabaseProxy = false;
+let lastSupabaseDiagnostic: SupabaseDiagnostic = {
+  url: SUPABASE_URL,
+  transport: isSupabaseConfigured ? 'direct' : 'unconfigured',
+  timestamp: new Date().toISOString(),
+  message: SUPABASE_CONFIG_ISSUE || undefined,
+};
 
-async function buildProxyRequestInit(input: RequestInfo | URL, init?: RequestInit): Promise<RequestInit> {
+function updateDiagnostic(partial: Partial<SupabaseDiagnostic>) {
+  lastSupabaseDiagnostic = {
+    ...lastSupabaseDiagnostic,
+    ...partial,
+    url: SUPABASE_URL,
+    timestamp: new Date().toISOString(),
+  };
+}
+
+export function getSupabaseConnectionInfo() {
+  return {
+    url: SUPABASE_URL,
+    urlSource: SUPABASE_URL_SOURCE,
+    isConfigured: isSupabaseConfigured,
+    configIssue: SUPABASE_CONFIG_ISSUE,
+    transport: (!isSupabaseConfigured
+      ? 'unconfigured'
+      : preferSupabaseProxy
+      ? 'proxy'
+      : 'direct') as 'direct' | 'proxy' | 'unconfigured',
+    lastDiagnostic: { ...lastSupabaseDiagnostic },
+  };
+}
+
+export function formatSupabaseError(error: any, fallbackContext?: string): string {
+  const parts: string[] = [];
+  const diag = lastSupabaseDiagnostic;
+  const status = error?.status ?? diag.status;
+  const code = error?.code ?? diag.code;
+  const rawMessage =
+    (typeof error === 'string' ? error : error?.message) ||
+    diag.message ||
+    fallbackContext ||
+    'Gagal terhubung ke Supabase';
+
+  if (status && status >= 400) {
+    parts.push(`HTTP ${status}${diag.statusText && status === diag.status ? ` ${diag.statusText}` : ''}`);
+  }
+  if (code) {
+    parts.push(`Kode ${code}`);
+  }
+  const prefix = parts.length > 0 ? `[${parts.join(' • ')}] ` : '';
+  const modeLabel = !isSupabaseConfigured
+    ? 'env belum lengkap'
+    : preferSupabaseProxy
+    ? 'via proxy'
+    : 'koneksi langsung';
+
+  return `${prefix}${rawMessage} (Target: ${SUPABASE_URL} • ${modeLabel})`;
+}
+
+async function buildProxyRequestInit(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<RequestInit> {
   if (init) return init;
   if (typeof Request !== 'undefined' && input instanceof Request) {
     const cloned = input.clone();
@@ -61,19 +159,47 @@ async function buildProxyRequestInit(input: RequestInfo | URL, init?: RequestIni
   return {};
 }
 
-async function fetchViaProxy(proxyUrl: string, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+function recordResponseDiagnostic(res: Response, transport: 'direct' | 'proxy') {
+  if (res.ok) {
+    updateDiagnostic({
+      status: res.status,
+      statusText: res.statusText,
+      code: undefined,
+      message: undefined,
+      transport,
+    });
+  } else {
+    updateDiagnostic({
+      status: res.status,
+      statusText: res.statusText,
+      transport,
+    });
+  }
+}
+
+async function fetchViaProxy(
+  proxyUrl: string,
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
   const proxyInit = await buildProxyRequestInit(input, init);
   const proxyRes = await fetch(proxyUrl, proxyInit);
   const contentType = proxyRes.headers.get('content-type') || '';
   if (proxyRes.status === 404 && !contentType.includes('application/json')) {
     preferSupabaseProxy = false;
-    return new Response(
-      JSON.stringify({
-        message: `Supabase (${SUPABASE_URL}) tidak dapat dijangkau langsung dari browser (kemungkinan project Supabase berstatus Paused/tidak aktif atau diblokir jaringan/ISP).`,
-      }),
-      { status: 502, headers: { 'Content-Type': 'application/json' } }
-    );
+    const msg = `Endpoint proxy /api/supabase-proxy tidak ditemukan (HTTP 404) dan akses langsung browser ke ${SUPABASE_URL} gagal.`;
+    updateDiagnostic({
+      status: 404,
+      statusText: 'Not Found',
+      message: msg,
+      transport: 'proxy',
+    });
+    return new Response(JSON.stringify({ message: msg, targetUrl: SUPABASE_URL }), {
+      status: 502,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
+  recordResponseDiagnostic(proxyRes, 'proxy');
   return proxyRes;
 }
 
@@ -101,9 +227,17 @@ const smartSupabaseFetch: typeof fetch = async (input, init) => {
   }
 
   try {
-    return await fetch(input, init);
-  } catch {
+    const directRes = await fetch(input, init);
+    recordResponseDiagnostic(directRes, 'direct');
+    return directRes;
+  } catch (directErr: any) {
     preferSupabaseProxy = true;
+    updateDiagnostic({
+      status: undefined,
+      statusText: undefined,
+      message: directErr?.message || 'Koneksi langsung gagal, beralih ke proxy',
+      transport: 'proxy',
+    });
     console.info(
       '[Supabase] Koneksi langsung browser gagal, beralih ke proxy server (/api/supabase-proxy)...'
     );
@@ -113,8 +247,8 @@ const smartSupabaseFetch: typeof fetch = async (input, init) => {
 
 // 2. Safe Supabase Client Initializer
 export const supabase = createClient(
-  SUPABASE_URL || 'https://placeholder.supabase.co',
-  SUPABASE_ANON_KEY || 'placeholder',
+  SUPABASE_URL || DEFAULT_SUPABASE_URL,
+  SUPABASE_ANON_KEY || 'missing-supabase-anon-key',
   {
     global: {
       fetch: smartSupabaseFetch,
@@ -698,6 +832,12 @@ export async function upsertWilayahDatasetDetailed(
   const formattedKode = formatKodeKabKota(kodeKabKota);
   const nowIso = new Date().toISOString();
 
+  if (!isSupabaseConfigured) {
+    const msg = formatSupabaseError({ message: SUPABASE_CONFIG_ISSUE || 'Konfigurasi Supabase belum lengkap' });
+    updateDiagnostic({ status: undefined, code: 'ENV_MISSING', message: msg, transport: 'unconfigured' });
+    return { success: false, error: msg, updatedAt: nowIso };
+  }
+
   const tryUpsert = async (includeUpdatedBy: boolean) => {
     const record: Record<string, any> = {
       kode_kabkota: formattedKode,
@@ -761,15 +901,17 @@ export async function upsertWilayahDatasetDetailed(
     }
 
     if (error) {
+      updateDiagnostic({ code: error.code, message: error.message });
       console.warn(`[Supabase] Upsert failed for ${formattedKode}/${datasetType}:`, error);
-      return { success: false, error: error.message, updatedAt: nowIso };
+      return { success: false, error: formatSupabaseError(error), updatedAt: nowIso };
     }
 
     return { success: true, updatedAt: nowIso };
   } catch (err: any) {
-    const msg = err?.message || 'Koneksi ke Supabase terputus';
+    const formatted = formatSupabaseError(err, 'Koneksi ke Supabase terputus');
+    updateDiagnostic({ message: err?.message || 'Koneksi terputus' });
     console.warn(`[Supabase] upsertWilayahDatasetDetailed exception:`, err);
-    return { success: false, error: msg, updatedAt: nowIso };
+    return { success: false, error: formatted, updatedAt: nowIso };
   }
 }
 
@@ -813,6 +955,13 @@ export async function fetchLatestWilayahTimestamps(
   latest: Partial<Record<DatasetType, { kodeKabKota: string; updatedAt: string }>>;
   error?: string;
 }> {
+  if (!isSupabaseConfigured) {
+    return {
+      success: false,
+      latest: {},
+      error: formatSupabaseError({ message: SUPABASE_CONFIG_ISSUE || 'Konfigurasi Supabase belum lengkap' }),
+    };
+  }
   try {
     const formattedKode = formatKodeKabKota(kodeKabKota);
     const { data, error } = await supabase
@@ -821,7 +970,8 @@ export async function fetchLatestWilayahTimestamps(
       .order('updated_at', { ascending: false });
 
     if (error) {
-      return { success: false, latest: {}, error: error.message };
+      updateDiagnostic({ code: error.code, message: error.message });
+      return { success: false, latest: {}, error: formatSupabaseError(error) };
     }
 
     const metaRows = (data || []) as Array<{
@@ -882,6 +1032,11 @@ export async function loadWilayahDatasetsFromSupabase(
   allDatasetsByRegion?: Record<string, Record<DatasetType, any>>;
   error?: string;
 }> {
+  if (!isSupabaseConfigured) {
+    const msg = formatSupabaseError({ message: SUPABASE_CONFIG_ISSUE || 'Konfigurasi Supabase belum lengkap' });
+    updateDiagnostic({ status: undefined, code: 'ENV_MISSING', message: msg, transport: 'unconfigured' });
+    return { rows: [], error: msg };
+  }
   try {
     const formattedKode = formatKodeKabKota(kodeKabKota);
 
@@ -892,8 +1047,9 @@ export async function loadWilayahDatasetsFromSupabase(
       .order('updated_at', { ascending: false });
 
     if (metaError) {
+      updateDiagnostic({ code: metaError.code, message: metaError.message });
       console.warn('[Supabase] loadWilayahDatasets metadata error:', metaError);
-      return { rows: [], error: metaError.message };
+      return { rows: [], error: formatSupabaseError(metaError) };
     }
 
     const metaRows = (metaData || []) as Array<{
@@ -978,8 +1134,9 @@ export async function loadWilayahDatasetsFromSupabase(
       allDatasetsByRegion,
     };
   } catch (err: any) {
+    updateDiagnostic({ message: err?.message || 'Koneksi ke Supabase gagal' });
     console.warn('[Supabase] loadWilayahDatasets exception:', err);
-    return { rows: [], error: err?.message || 'Koneksi ke Supabase gagal' };
+    return { rows: [], error: formatSupabaseError(err, 'Koneksi ke Supabase gagal') };
   }
 }
 

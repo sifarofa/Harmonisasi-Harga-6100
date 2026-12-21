@@ -51,6 +51,8 @@ import {
 } from './utils/apiService';
 import {
   supabase,
+  SUPABASE_URL,
+  getSupabaseConnectionInfo,
   upsertWilayahDataset,
   upsertWilayahDatasetDetailed,
   loadWilayahDatasetsFromSupabase,
@@ -270,9 +272,11 @@ export default function App() {
 
   const showPublishToast = (message: string, type: 'success' | 'info' | 'error' = 'success') => {
     setPublishToast({ message, type });
-    setTimeout(() => {
-      setPublishToast((curr) => (curr?.message === message ? null : curr));
-    }, 5500);
+    if (type !== 'error') {
+      setTimeout(() => {
+        setPublishToast((curr) => (curr?.message === message ? null : curr));
+      }, 5500);
+    }
   };
 
   // Real-time Version Tracking & Automatic Multi-Device Data Sync
@@ -570,6 +574,10 @@ export default function App() {
             }
             setSyncStatus('error');
             setSyncMessage(`Koneksi Supabase bermasalah: ${supaData.error}`);
+            showPublishToast(
+              `⚠️ Gagal menyinkronkan dengan Supabase: ${supaData.error}`,
+              'error'
+            );
           }
           return;
         }
@@ -1260,6 +1268,7 @@ export default function App() {
           onOpenUserManagement={() => setIsUserManagementOpen(true)}
           syncStatus={syncStatus}
           syncMessage={syncMessage}
+          syncUrl={SUPABASE_URL}
           onOpenOwnerAuth={(actionName) => requireOwner(actionName || 'Akses Owner', () => {})}
           onLogoutOwner={handleLogoutOwner}
           onToggleSidebarMobile={() => {}}
@@ -1572,8 +1581,8 @@ export default function App() {
               <CheckCircle2 className="w-5 h-5" />
             )}
           </div>
-          <div className="flex-1">
-            <div className="text-xs font-bold text-white mb-0.5 flex items-center gap-1.5">
+          <div className="flex-1 min-w-0">
+            <div className="text-xs font-bold text-white mb-0.5 flex items-center gap-1.5 flex-wrap">
               <span>
                 {publishToast.type === 'error' ? 'Peringatan Sinkronisasi' : 'Status Publikasi Data'}
               </span>
@@ -1586,15 +1595,53 @@ export default function App() {
                     : 'bg-emerald-400'
                 }`}
               />
+              {publishToast.type === 'error' && (
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                  {(() => {
+                    const info = getSupabaseConnectionInfo();
+                    if (!info.isConfigured) return 'ENV Belum Lengkap';
+                    if (info.lastDiagnostic.status && info.lastDiagnostic.status >= 400) {
+                      return `HTTP ${info.lastDiagnostic.status}`;
+                    }
+                    return info.transport === 'proxy' ? 'Proxy Gagal' : 'Koneksi Gagal';
+                  })()}
+                </span>
+              )}
             </div>
-            <p className="text-xs text-slate-300 leading-relaxed font-normal">
+            <p className="text-xs text-slate-300 leading-relaxed font-normal break-words">
               {publishToast.message}
             </p>
+            {publishToast.type === 'error' && (
+              <div className="mt-2 pt-2 border-t border-slate-700/80 space-y-2">
+                <div className="text-[10px] font-mono text-slate-400 break-all">
+                  {(() => {
+                    const info = getSupabaseConnectionInfo();
+                    const parts = [`URL: ${info.url}`, `Jalur: ${info.transport}`];
+                    if (info.lastDiagnostic.status) {
+                      parts.push(`Status: HTTP ${info.lastDiagnostic.status}`);
+                    }
+                    if (info.lastDiagnostic.code) {
+                      parts.push(`Kode: ${info.lastDiagnostic.code}`);
+                    }
+                    return parts.join(' • ');
+                  })()}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleManualSync()}
+                  disabled={syncStatus === 'syncing'}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                  <span>{syncStatus === 'syncing' ? 'Mencoba Ulang...' : 'Coba Lagi'}</span>
+                </button>
+              </div>
+            )}
           </div>
           <button
             type="button"
             onClick={() => setPublishToast(null)}
-            className="text-slate-400 hover:text-white text-xs font-bold px-1"
+            className="text-slate-400 hover:text-white text-xs font-bold px-1 shrink-0"
           >
             ✕
           </button>

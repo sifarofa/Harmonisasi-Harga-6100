@@ -53,6 +53,7 @@ interface TopHeaderProps {
   onOpenUserManagement?: () => void;
   syncStatus?: 'synced' | 'syncing' | 'error' | 'offline';
   syncMessage?: string;
+  syncUrl?: string;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -83,6 +84,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onOpenBackupModal,
   syncStatus = 'synced',
   syncMessage,
+  syncUrl,
 }) => {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
@@ -335,18 +337,32 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           )}
 
           {/* Supabase Centralized Real-time Sync Status Indicator */}
-          <div
-            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold shadow-2xs select-none"
-            title={syncMessage || 'Status sinkronisasi database terpusat Supabase Cloud'}
+          <button
+            type="button"
+            onClick={syncStatus === 'error' || syncStatus === 'offline' ? onForceRefresh : undefined}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold shadow-2xs transition-colors ${
+              syncStatus === 'error' || syncStatus === 'offline'
+                ? 'border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer'
+                : syncStatus === 'syncing'
+                ? 'border-blue-200 bg-blue-50 text-blue-700 select-none'
+                : 'hidden sm:inline-flex border-slate-200 bg-white text-emerald-800 select-none'
+            }`}
+            title={[
+              syncMessage || 'Status sinkronisasi database terpusat Supabase Cloud',
+              syncUrl ? `Target: ${syncUrl}` : '',
+              syncStatus === 'error' || syncStatus === 'offline' ? 'Klik untuk coba lagi' : '',
+            ]
+              .filter(Boolean)
+              .join('\n')}
           >
             {syncStatus === 'syncing' ? (
               <span className="flex items-center gap-1.5 text-blue-700">
                 <RefreshCw className="w-3 h-3 animate-spin text-blue-600" />
-                <span>Menyinkronkan...</span>
+                <span className="hidden sm:inline">Menyinkronkan...</span>
               </span>
             ) : syncStatus === 'error' || syncStatus === 'offline' ? (
               <span className="flex items-center gap-1.5 text-rose-700">
-                <span className="w-2 h-2 rounded-full bg-rose-500" />
+                <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
                 <span>{syncStatus === 'error' ? 'Gagal Sinkron' : 'Mode Offline'}</span>
               </span>
             ) : (
@@ -355,7 +371,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 <span>Tersinkron ke Supabase</span>
               </span>
             )}
-          </div>
+          </button>
 
           {/* Always Available Sync & Force Refresh Button */}
           <button
