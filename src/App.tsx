@@ -53,7 +53,6 @@ import {
   supabase,
   SUPABASE_URL,
   getSupabaseConnectionInfo,
-  upsertWilayahDataset,
   upsertWilayahDatasetDetailed,
   loadWilayahDatasetsFromSupabase,
   loadHpbsFromRecordsTable,
@@ -225,6 +224,23 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'error' | 'offline'>('synced');
   const [syncMessage, setSyncMessage] = useState<string>('Tersinkron dengan Supabase Cloud');
   const lastKnownSupaTimestampsRef = useRef<Partial<Record<DatasetType, string>>>({});
+  const lastKnownSupaSignaturesRef = useRef<Partial<Record<DatasetType, string>>>({});
+
+  const makeSupaSignature = (kode?: string, updatedAt?: string): string | null => {
+    if (!updatedAt) return null;
+    const ms = new Date(updatedAt).getTime();
+    if (Number.isNaN(ms)) return `${formatKodeKabKota(kode || '61.00')}|${updatedAt}`;
+    return `${formatKodeKabKota(kode || '61.00')}|${ms}`;
+  };
+
+  const recordSupaVersion = (type: DatasetType, kode?: string, updatedAt?: string) => {
+    if (!updatedAt) return;
+    lastKnownSupaTimestampsRef.current[type] = updatedAt;
+    const sig = makeSupaSignature(kode, updatedAt);
+    if (sig) {
+      lastKnownSupaSignaturesRef.current[type] = sig;
+    }
+  };
 
   // IHK Consumer Dataset State (Terpisah dari dataset harmonisasi)
   const [ihkDataset, setIhkDataset] = useState<IhkCompleteDataset>(() => {
@@ -284,14 +300,15 @@ export default function App() {
   const { hasNewVersion, serverVersionInfo, forceRefresh } = useAutoUpdate({
     onHarmonizationDataChanged: async () => {
       try {
-        const res = await fetchPublishedDatasets();
+        const userKode = formatKodeKabKota(authUser?.regionCode || '61.00');
+        const res = await fetchPublishedDatasets(userKode);
         if (res && res.datasets && res.datasets.length > 0) {
           const sorted = res.datasets.sort((a, b) =>
             a.year !== b.year ? a.year - b.year : a.month - b.month
           );
           const serverTime = res.lastUpdated ? new Date(res.lastUpdated).getTime() : Date.now();
           setDatasets(sorted);
-          await savePersistentItem(STORAGE_KEYS.HARMONIZATION, sorted, false, 1, serverTime);
+          await savePersistentItem(STORAGE_KEYS.HARMONIZATION, sorted, false, 1, serverTime, true);
           setSelectedMonthId((curr) => {
             const exists = sorted.some((d) => d.id === curr);
             return exists ? curr : sorted[sorted.length - 1].id;
@@ -304,11 +321,12 @@ export default function App() {
     },
     onIhkDataChanged: async () => {
       try {
-        const res = await fetchPublishedIhkDataset();
+        const userKode = formatKodeKabKota(authUser?.regionCode || '61.00');
+        const res = await fetchPublishedIhkDataset(userKode);
         if (res && res.ihkDataset && res.ihkDataset.regions) {
           const serverTime = res.lastUpdated ? new Date(res.lastUpdated).getTime() : Date.now();
           setIhkDataset(res.ihkDataset);
-          await savePersistentItem(STORAGE_KEYS.IHK, res.ihkDataset, false, 1, serverTime);
+          await savePersistentItem(STORAGE_KEYS.IHK, res.ihkDataset, false, 1, serverTime, true);
           showPublishToast('⚡ Data RH Stabil IHK terupdate otomatis dari server / perangkat lain!', 'info');
         }
       } catch (e) {
@@ -317,12 +335,13 @@ export default function App() {
     },
     onHpbsDataChanged: async () => {
       try {
-        const res = await fetchPublishedHpbsDataset();
+        const userKode = formatKodeKabKota(authUser?.regionCode || '61.00');
+        const res = await fetchPublishedHpbsDataset(userKode);
         if (res && res.dataset && Array.isArray(res.dataset.records)) {
           const normalized = normalizeHpbsDataset(res.dataset);
           const serverTime = res.lastUpdated ? new Date(res.lastUpdated).getTime() : Date.now();
           setHpbsDataset(normalized);
-          persistHpbsDatasetLocally(normalized, false, serverTime);
+          persistHpbsDatasetLocally(normalized, false, serverTime, true);
           showPublishToast('⚡ Data Relatif Harga (V-HPBS) terupdate otomatis dari server / perangkat lain!', 'info');
         }
       } catch (e) {
@@ -383,10 +402,9 @@ export default function App() {
       }
 
       if (supaData.timestamps) {
-        lastKnownSupaTimestampsRef.current = {
-          ...lastKnownSupaTimestampsRef.current,
-          ...supaData.timestamps,
-        };
+        (['harmonisasi', 'ihk', 'hpbs'] as DatasetType[]).forEach((t) => {
+          recordSupaVersion(t, supaData.resolvedKodes?.[t] || userKode, supaData.timestamps?.[t]);
+        });
       }
 
       let syncUpdated = false;
@@ -429,7 +447,7 @@ export default function App() {
         setHpbsDataset(normalized);
         persistHpbsDatasetLocally(normalized, false, serverMs, true);
         syncUpdated = true;
-      } else {
+      } else if (!supaData.remoteExists?.hpbs) {
         const recoveredHpbs = await loadHpbsFromRecordsTable();
         if (recoveredHpbs) {
           const normalized = normalizeHpbsDataset(recoveredHpbs);
@@ -437,6 +455,17 @@ export default function App() {
           persistHpbsDatasetLocally(normalized, false, Date.now(), true);
           syncUpdated = true;
         }
+      }
+
+      const loadErrList = Object.values(supaData.loadErrors || {}).filter(Boolean) as string[];
+      if (loadErrList.length > 0) {
+        setSyncStatus('error');
+        setSyncMessage(loadErrList.join(' | '));
+        showPublishToast(
+          `⚠️ Sebagian data gagal diambil dari Supabase: ${loadErrList[0]}`,
+          'error'
+        );
+        return;
       }
 
       setSyncStatus('synced');
@@ -478,7 +507,7 @@ export default function App() {
       if (!isMounted || !payload) return;
       const serverMs = updatedAt ? new Date(updatedAt).getTime() : Date.now();
       if (updatedAt) {
-        lastKnownSupaTimestampsRef.current[type] = updatedAt;
+        recordSupaVersion(type, sourceKode, updatedAt);
       }
 
       if (type === 'harmonisasi' && Array.isArray(payload) && payload.length > 0) {
@@ -590,11 +619,12 @@ export default function App() {
         }
 
         if (supaData.timestamps) {
-          lastKnownSupaTimestampsRef.current = {
-            ...lastKnownSupaTimestampsRef.current,
-            ...supaData.timestamps,
-          };
+          (['harmonisasi', 'ihk', 'hpbs'] as DatasetType[]).forEach((t) => {
+            recordSupaVersion(t, supaData.resolvedKodes?.[t] || userKode, supaData.timestamps?.[t]);
+          });
         }
+
+        const remoteLoadErrors: string[] = [];
 
         // --- 2a. Harmonisasi Dataset ---
         if (supaData.harmonisasiPayload && Array.isArray(supaData.harmonisasiPayload) && supaData.harmonisasiPayload.length > 0) {
@@ -604,6 +634,8 @@ export default function App() {
             supaData.timestamps?.harmonisasi,
             supaData.resolvedKodes?.harmonisasi || userKode
           );
+        } else if (supaData.remoteExists?.harmonisasi) {
+          if (supaData.loadErrors?.harmonisasi) remoteLoadErrors.push(supaData.loadErrors.harmonisasi);
         } else {
           const initialHarm = (localHarm?.data && Array.isArray(localHarm.data) && localHarm.data.length > 0)
             ? localHarm.data
@@ -617,7 +649,7 @@ export default function App() {
             authUser.agencyName || userKode
           );
           if (seedHarm.success) {
-            lastKnownSupaTimestampsRef.current.harmonisasi = seedHarm.updatedAt;
+            recordSupaVersion('harmonisasi', userKode, seedHarm.updatedAt);
           }
         }
 
@@ -629,6 +661,8 @@ export default function App() {
             supaData.timestamps?.ihk,
             supaData.resolvedKodes?.ihk || userKode
           );
+        } else if (supaData.remoteExists?.ihk) {
+          if (supaData.loadErrors?.ihk) remoteLoadErrors.push(supaData.loadErrors.ihk);
         } else {
           const initialIhk = (localIhk?.data && localIhk.data.regions && Object.keys(localIhk.data.regions).length > 0)
             ? localIhk.data
@@ -642,7 +676,7 @@ export default function App() {
             authUser.agencyName || userKode
           );
           if (seedIhk.success) {
-            lastKnownSupaTimestampsRef.current.ihk = seedIhk.updatedAt;
+            recordSupaVersion('ihk', userKode, seedIhk.updatedAt);
           }
         }
 
@@ -658,8 +692,13 @@ export default function App() {
             supaData.timestamps?.hpbs,
             supaData.resolvedKodes?.hpbs || userKode
           );
+        } else if (supaData.remoteExists?.hpbs) {
+          // NEVER overwrite existing cloud SHPB data with stale local cache on a transient read error
+          if (supaData.loadErrors?.hpbs) {
+            remoteLoadErrors.push(supaData.loadErrors.hpbs);
+          }
         } else {
-          // Try reconstructing from granular hpbs_pedagang_records before falling back to local/default seed
+          // Truly empty in Supabase — try recovering from granular table before seeding defaults
           const recoveredFromTable = await loadHpbsFromRecordsTable();
           const initialHpbs = recoveredFromTable
             ? normalizeHpbsDataset(recoveredFromTable)
@@ -672,13 +711,22 @@ export default function App() {
           persistHpbsDatasetLocally(initialHpbs, false, Date.now(), true);
           const seedHpbs = await syncHpbsToSupabase(initialHpbs, userKode);
           if (seedHpbs.success && seedHpbs.updatedAt) {
-            lastKnownSupaTimestampsRef.current.hpbs = seedHpbs.updatedAt;
+            recordSupaVersion('hpbs', userKode, seedHpbs.updatedAt);
           }
         }
 
         if (isMounted) {
-          setSyncStatus('synced');
-          setSyncMessage('Tersinkron dengan Supabase Cloud');
+          if (remoteLoadErrors.length > 0) {
+            setSyncStatus('error');
+            setSyncMessage(remoteLoadErrors.join(' | '));
+            showPublishToast(
+              `⚠️ Sebagian data gagal diambil dari Supabase (data cloud tidak ditimpa): ${remoteLoadErrors[0]}`,
+              'error'
+            );
+          } else {
+            setSyncStatus('synced');
+            setSyncMessage('Tersinkron dengan Supabase Cloud');
+          }
         }
       } catch (err: any) {
         console.warn('[App] Supabase sync error:', err);
@@ -707,18 +755,11 @@ export default function App() {
           const newRow = payload.new as WilayahDatasetRow;
           if (!newRow || !newRow.dataset_type) return;
 
-          // HPBS/SHPB is unified across 14 Kab/Kota — sync across all roles/regions
-          const isMatching =
-            newRow.dataset_type === 'hpbs' ||
-            isProv ||
-            newRow.kode_kabkota === userKode ||
-            newRow.kode_kabkota === '61.00';
-          if (!isMatching) return;
-
-          // Ignore echoes of our own writes
+          // Harmonisasi, IHK, and HPBS are province-wide unified datasets — sync across all roles/devices
+          const incomingSig = makeSupaSignature(newRow.kode_kabkota, newRow.updated_at);
           if (
-            newRow.updated_at &&
-            lastKnownSupaTimestampsRef.current[newRow.dataset_type] === newRow.updated_at
+            incomingSig &&
+            lastKnownSupaSignaturesRef.current[newRow.dataset_type] === incomingSig
           ) {
             return;
           }
@@ -770,11 +811,10 @@ export default function App() {
           const remote = metaRes.latest[t];
           if (!remote || !remote.updatedAt) continue;
 
-          const knownStr = lastKnownSupaTimestampsRef.current[t];
-          const remoteMs = new Date(remote.updatedAt).getTime();
-          const knownMs = knownStr ? new Date(knownStr).getTime() : 0;
+          const remoteSig = makeSupaSignature(remote.kodeKabKota, remote.updatedAt);
+          const knownSig = lastKnownSupaSignaturesRef.current[t];
 
-          if (remoteMs > knownMs + 500) {
+          if (remoteSig && remoteSig !== knownSig) {
             const fullRow = await fetchSingleWilayahDataset(remote.kodeKabKota, t);
             if (fullRow && fullRow.payload && isMounted) {
               await applyRemoteDataset(
@@ -827,9 +867,7 @@ export default function App() {
     try {
       const res = await syncHpbsToSupabase(newDataset, userKode);
       if (res.success) {
-        if (res.updatedAt) {
-          lastKnownSupaTimestampsRef.current.hpbs = res.updatedAt;
-        }
+        recordSupaVersion('hpbs', userKode, res.updatedAt);
         setSyncStatus('synced');
         setSyncMessage('Tersinkron dengan Supabase Cloud');
         showPublishToast('✓ Data Relatif Harga (V-HPBS) berhasil disimpan & tersinkron ke Supabase!');
@@ -860,9 +898,7 @@ export default function App() {
     setSyncStatus('syncing');
     const res = await syncHpbsToSupabase(initial, userKode);
     if (res.success) {
-      if (res.updatedAt) {
-        lastKnownSupaTimestampsRef.current.hpbs = res.updatedAt;
-      }
+      recordSupaVersion('hpbs', userKode, res.updatedAt);
       setSyncStatus('synced');
       setSyncMessage('Tersinkron dengan Supabase Cloud');
       showPublishToast('✓ Data V-HPBS telah direset ke data awal resmi di Supabase.', 'info');
@@ -884,9 +920,7 @@ export default function App() {
     try {
       const res = await syncIhkToSupabase(newDataset, userKode);
       if (res.success) {
-        if (res.updatedAt) {
-          lastKnownSupaTimestampsRef.current.ihk = res.updatedAt;
-        }
+        recordSupaVersion('ihk', userKode, res.updatedAt);
         setSyncStatus('synced');
         setSyncMessage('Tersinkron dengan Supabase Cloud');
         showPublishToast('✓ File IHK berhasil diunggah & disimpan ke Supabase!');
@@ -914,9 +948,7 @@ export default function App() {
     setSyncStatus('syncing');
     const res = await syncIhkToSupabase(initial, userKode);
     if (res.success) {
-      if (res.updatedAt) {
-        lastKnownSupaTimestampsRef.current.ihk = res.updatedAt;
-      }
+      recordSupaVersion('ihk', userKode, res.updatedAt);
       setSyncStatus('synced');
       setSyncMessage('Tersinkron dengan Supabase Cloud');
       showPublishToast('✓ Data IHK telah direset ke data awal resmi di Supabase.', 'info');
@@ -925,7 +957,7 @@ export default function App() {
       setSyncMessage(res.error || 'Gagal mereset IHK di Supabase');
       showPublishToast(`⚠️ Gagal mereset IHK di Supabase: ${res.error || 'Error'}`, 'error');
     }
-    resetServerIhkDataset(userKode);
+    resetServerIhkDataset(userKode, { skipSupabase: true });
   };
 
   const handleOpenIhkFileManager = (tab: 'import' | 'template' | 'export' | 'manage' = 'import') => {
@@ -948,9 +980,7 @@ export default function App() {
     try {
       const res = await syncHarmonisasiToSupabase(next, userKode, regions);
       if (res.success) {
-        if (res.updatedAt) {
-          lastKnownSupaTimestampsRef.current.harmonisasi = res.updatedAt;
-        }
+        recordSupaVersion('harmonisasi', userKode, res.updatedAt);
         setSyncStatus('synced');
         setSyncMessage('Tersinkron dengan Supabase Cloud');
         showPublishToast('✓ Perubahan status komoditas berhasil disimpan ke Supabase & tersinkron real-time!');
@@ -983,9 +1013,7 @@ export default function App() {
     try {
       const res = await syncHarmonisasiToSupabase(combined, userKode, regions);
       if (res.success) {
-        if (res.updatedAt) {
-          lastKnownSupaTimestampsRef.current.harmonisasi = res.updatedAt;
-        }
+        recordSupaVersion('harmonisasi', userKode, res.updatedAt);
         setSyncStatus('synced');
         setSyncMessage('Tersinkron dengan Supabase Cloud');
         showPublishToast(`✓ Periode ${newDataset.monthLabel} berhasil ditambahkan & disimpan ke Supabase!`);
@@ -1029,9 +1057,7 @@ export default function App() {
     try {
       const res = await syncHarmonisasiToSupabase(combined, userKode, regions);
       if (res.success) {
-        if (res.updatedAt) {
-          lastKnownSupaTimestampsRef.current.harmonisasi = res.updatedAt;
-        }
+        recordSupaVersion('harmonisasi', userKode, res.updatedAt);
         setSyncStatus('synced');
         setSyncMessage('Tersinkron dengan Supabase Cloud');
         showPublishToast(
@@ -1067,7 +1093,7 @@ export default function App() {
       authUser?.agencyName || userKode
     );
     if (res.success) {
-      lastKnownSupaTimestampsRef.current.harmonisasi = res.updatedAt;
+      recordSupaVersion('harmonisasi', userKode, res.updatedAt);
       setSyncStatus('synced');
       setSyncMessage('Tersinkron dengan Supabase Cloud');
       showPublishToast('✓ Perubahan penghapusan data telah diperbarui di Supabase.');
@@ -1100,7 +1126,7 @@ export default function App() {
       authUser?.agencyName || userKode
     );
     if (res.success) {
-      lastKnownSupaTimestampsRef.current.harmonisasi = res.updatedAt;
+      recordSupaVersion('harmonisasi', userKode, res.updatedAt);
       setSyncStatus('synced');
       setSyncMessage('Tersinkron dengan Supabase Cloud');
       showPublishToast('✓ Perubahan penghapusan data telah diperbarui di Supabase.');
@@ -1117,7 +1143,9 @@ export default function App() {
     setSelectedMonthId('');
     savePersistentItem(STORAGE_KEYS.HARMONIZATION, [], true, 1, Date.now(), true);
     const userKode = formatKodeKabKota(authUser?.regionCode || '61.00');
-    upsertWilayahDataset(userKode, 'harmonisasi', [], authUser?.agencyName || userKode);
+    upsertWilayahDatasetDetailed(userKode, 'harmonisasi', [], authUser?.agencyName || userKode).then((res) => {
+      if (res.success) recordSupaVersion('harmonisasi', userKode, res.updatedAt);
+    });
     savePublishedDatasets([], userKode, { skipSupabase: true });
   };
 
@@ -1128,8 +1156,10 @@ export default function App() {
       setSelectedMonthId(initial[0].id);
       savePersistentItem(STORAGE_KEYS.HARMONIZATION, initial, false, 1, Date.now(), true);
       const userKode = formatKodeKabKota(authUser?.regionCode || '61.00');
-      upsertWilayahDataset(userKode, 'harmonisasi', initial, authUser?.agencyName || userKode);
-      resetServerDatasets(userKode).then(() => {
+      upsertWilayahDatasetDetailed(userKode, 'harmonisasi', initial, authUser?.agencyName || userKode).then((res) => {
+        if (res.success) recordSupaVersion('harmonisasi', userKode, res.updatedAt);
+      });
+      resetServerDatasets(userKode, { skipSupabase: true }).then(() => {
         showPublishToast('✓ Data harmonisasi telah direset ke rekap awal di Supabase.', 'info');
       });
     }

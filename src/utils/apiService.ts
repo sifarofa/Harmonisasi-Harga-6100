@@ -49,15 +49,13 @@ export async function fetchPublishedDatasets(
 } | null> {
   const targetKode = formatKodeKabKota(kodeKabKota || getCurrentUserRegionKode());
 
-  // 1. Supabase Cloud First (Single Source of Truth - newest updated_at wins)
+  // 1. Supabase Cloud First (Single Source of Truth - newest updated_at across all devices wins)
   if (!options?.skipSupabase) {
     try {
-      const allowedKodes = targetKode === '61.00' ? ['61.00'] : [targetKode, '61.00'];
       const { data, error } = await supabase
         .from('wilayah_datasets')
         .select('*')
         .eq('dataset_type', 'harmonisasi')
-        .in('kode_kabkota', allowedKodes)
         .order('updated_at', { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -217,15 +215,13 @@ export async function fetchPublishedIhkDataset(
 } | null> {
   const targetKode = formatKodeKabKota(kodeKabKota || getCurrentUserRegionKode());
 
-  // 1. Supabase Cloud First (newest updated_at wins)
+  // 1. Supabase Cloud First (newest updated_at across all devices wins)
   if (!options?.skipSupabase) {
     try {
-      const allowedKodes = targetKode === '61.00' ? ['61.00'] : [targetKode, '61.00'];
       const { data, error } = await supabase
         .from('wilayah_datasets')
         .select('*')
         .eq('dataset_type', 'ihk')
-        .in('kode_kabkota', allowedKodes)
         .order('updated_at', { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -310,15 +306,20 @@ export async function savePublishedIhkDataset(
 }
 
 // Reset server datasets
-export async function resetServerDatasets(kodeKabKota?: string): Promise<boolean> {
+export async function resetServerDatasets(
+  kodeKabKota?: string,
+  options?: { skipSupabase?: boolean }
+): Promise<boolean> {
   const targetKode = formatKodeKabKota(kodeKabKota || getCurrentUserRegionKode());
-  try {
-    await supabase
-      .from('wilayah_datasets')
-      .delete()
-      .eq('kode_kabkota', targetKode)
-      .eq('dataset_type', 'harmonisasi');
-  } catch (_) {}
+  if (!options?.skipSupabase) {
+    try {
+      await supabase
+        .from('wilayah_datasets')
+        .delete()
+        .eq('kode_kabkota', targetKode)
+        .eq('dataset_type', 'harmonisasi');
+    } catch (_) {}
+  }
 
   try {
     const res = await fetch('/api/reset-data', {
@@ -333,15 +334,20 @@ export async function resetServerDatasets(kodeKabKota?: string): Promise<boolean
 }
 
 // Reset server IHK dataset
-export async function resetServerIhkDataset(kodeKabKota?: string): Promise<boolean> {
+export async function resetServerIhkDataset(
+  kodeKabKota?: string,
+  options?: { skipSupabase?: boolean }
+): Promise<boolean> {
   const targetKode = formatKodeKabKota(kodeKabKota || getCurrentUserRegionKode());
-  try {
-    await supabase
-      .from('wilayah_datasets')
-      .delete()
-      .eq('kode_kabkota', targetKode)
-      .eq('dataset_type', 'ihk');
-  } catch (_) {}
+  if (!options?.skipSupabase) {
+    try {
+      await supabase
+        .from('wilayah_datasets')
+        .delete()
+        .eq('kode_kabkota', targetKode)
+        .eq('dataset_type', 'ihk');
+    } catch (_) {}
+  }
 
   try {
     const res = await fetch('/api/reset-ihk', {
