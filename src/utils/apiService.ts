@@ -10,6 +10,9 @@ import {
 import {
   supabase,
   upsertWilayahDataset,
+  isHpbsManifest,
+  loadHpbsFromRecordsTable,
+  syncHpbsToSupabase,
   getCurrentUserRegionKode,
   formatKodeKabKota,
 } from '../lib/supabaseClient';
@@ -373,11 +376,21 @@ export async function fetchPublishedHpbsDataset(
         .limit(1)
         .maybeSingle();
 
-      if (!error && data && data.payload && (Array.isArray(data.payload.records) || Array.isArray(data.payload.periods))) {
-        return {
-          dataset: migrateHpbsDataset(data.payload),
-          lastUpdated: data.updated_at,
-        };
+      if (!error && data && data.payload) {
+        if (isHpbsManifest(data.payload)) {
+          const reconstructed = await loadHpbsFromRecordsTable(data.payload);
+          if (reconstructed) {
+            return {
+              dataset: migrateHpbsDataset(reconstructed),
+              lastUpdated: data.updated_at,
+            };
+          }
+        } else if (Array.isArray(data.payload.records) || Array.isArray(data.payload.periods)) {
+          return {
+            dataset: migrateHpbsDataset(data.payload),
+            lastUpdated: data.updated_at,
+          };
+        }
       }
     } catch (supaErr) {
       console.debug('[Supabase API] Failed to fetch HPBS from Supabase:', supaErr);
@@ -426,11 +439,12 @@ export async function savePublishedHpbsDataset(
     version: migrated.version,
   };
 
-  // 1. Supabase Cloud UPSERT
+  // 1. Supabase Cloud Sync (granular rows + lightweight manifest)
   let supaSuccess = Boolean(options?.skipSupabase);
   if (!options?.skipSupabase) {
     try {
-      supaSuccess = await upsertWilayahDataset(targetKode, 'hpbs', payload);
+      const syncRes = await syncHpbsToSupabase(migrated, targetKode);
+      supaSuccess = syncRes.success;
     } catch (supaErr) {
       console.warn('[Supabase API] savePublishedHpbsDataset error:', supaErr);
     }
@@ -463,15 +477,20 @@ export async function savePublishedHpbsDataset(
 }
 
 // Reset server HPBS dataset
-export async function resetServerHpbsDataset(kodeKabKota?: string): Promise<boolean> {
+export async function resetServerHpbsDataset(
+  kodeKabKota?: string,
+  options?: { skipSupabase?: boolean }
+): Promise<boolean> {
   const targetKode = formatKodeKabKota(kodeKabKota || getCurrentUserRegionKode());
-  try {
-    await supabase
-      .from('wilayah_datasets')
-      .delete()
-      .eq('kode_kabkota', targetKode)
-      .eq('dataset_type', 'hpbs');
-  } catch (_) {}
+  if (!options?.skipSupabase) {
+    try {
+      await supabase
+        .from('wilayah_datasets')
+        .delete()
+        .eq('kode_kabkota', targetKode)
+        .eq('dataset_type', 'hpbs');
+    } catch (_) {}
+  }
 
   try {
     const res = await fetch('/api/reset-hpbs', { method: 'POST' });

@@ -374,5 +374,15 @@ BEGIN
   END IF;
 END $$;
 
--- 9. Refresh schema cache PostgREST
+-- 9. Tingkatkan statement_timeout untuk mencegah HTTP 500 / Kode 57014 pada batch sinkronisasi besar
+DO $$
+BEGIN
+  ALTER ROLE anon SET statement_timeout = '30s';
+  ALTER ROLE authenticated SET statement_timeout = '30s';
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE NOTICE 'Lewati ALTER ROLE statement_timeout karena hak akses terbatas.';
+END $$;
+
+-- 10. Refresh schema & config cache PostgREST
+NOTIFY pgrst, 'reload config';
 NOTIFY pgrst, 'reload schema';

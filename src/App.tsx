@@ -57,6 +57,7 @@ import {
   upsertWilayahDatasetDetailed,
   loadWilayahDatasetsFromSupabase,
   loadHpbsFromRecordsTable,
+  isHpbsManifest,
   fetchLatestWilayahTimestamps,
   fetchSingleWilayahDataset,
   syncHarmonisasiToSupabase,
@@ -499,16 +500,22 @@ export default function App() {
         if (notifyLabel) {
           showPublishToast(`⚡ Data RH Stabil IHK (${sourceKode}) ${notifyLabel}`, 'info');
         }
-      } else if (
-        type === 'hpbs' &&
-        ((Array.isArray(payload.records) && payload.records.length > 0) ||
-          (Array.isArray(payload.periods) && payload.periods.length > 0))
-      ) {
-        const normalized = normalizeHpbsDataset(payload);
-        setHpbsDataset(normalized);
-        persistHpbsDatasetLocally(normalized, false, serverMs, true);
-        if (notifyLabel) {
-          showPublishToast(`⚡ Data Relatif Harga (V-HPBS) (${sourceKode}) ${notifyLabel}`, 'info');
+      } else if (type === 'hpbs') {
+        let resolvedHpbs: any = payload;
+        if (isHpbsManifest(payload)) {
+          resolvedHpbs = await loadHpbsFromRecordsTable(payload);
+        }
+        if (
+          resolvedHpbs &&
+          ((Array.isArray(resolvedHpbs.records) && resolvedHpbs.records.length > 0) ||
+            (Array.isArray(resolvedHpbs.periods) && resolvedHpbs.periods.length > 0))
+        ) {
+          const normalized = normalizeHpbsDataset(resolvedHpbs);
+          setHpbsDataset(normalized);
+          persistHpbsDatasetLocally(normalized, false, serverMs, true);
+          if (notifyLabel) {
+            showPublishToast(`⚡ Data Relatif Harga (V-HPBS) (${sourceKode}) ${notifyLabel}`, 'info');
+          }
         }
       }
     };
@@ -663,13 +670,8 @@ export default function App() {
             : generateInitialHpbsDataset();
           setHpbsDataset(initialHpbs);
           persistHpbsDatasetLocally(initialHpbs, false, Date.now(), true);
-          const seedHpbs = await upsertWilayahDatasetDetailed(
-            userKode,
-            'hpbs',
-            initialHpbs,
-            authUser.agencyName || userKode
-          );
-          if (seedHpbs.success) {
+          const seedHpbs = await syncHpbsToSupabase(initialHpbs, userKode);
+          if (seedHpbs.success && seedHpbs.updatedAt) {
             lastKnownSupaTimestampsRef.current.hpbs = seedHpbs.updatedAt;
           }
         }
@@ -869,7 +871,7 @@ export default function App() {
       setSyncMessage(res.error || 'Gagal mereset data di Supabase');
       showPublishToast(`⚠️ Gagal mereset V-HPBS di Supabase: ${res.error || 'Error'}`, 'error');
     }
-    resetServerHpbsDataset(userKode);
+    resetServerHpbsDataset(userKode, { skipSupabase: true });
   };
 
   const handleSaveIhkDataset = async (newDataset: IhkCompleteDataset) => {

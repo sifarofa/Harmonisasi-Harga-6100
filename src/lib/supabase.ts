@@ -803,37 +803,196 @@ export async function deleteWilayahUser(
   }
 }
 
-// 6. Generic Batch Upsert Helper (Chunking in batches of 500 rows)
+// 6. Generic Batch Upsert Helper (Sequential chunking with adaptive fallback on timeout 57014)
 export async function batchUpsertRows<T extends Record<string, any>>(
   tableName: string,
   rows: T[],
   onConflictKey: string,
-  batchSize: number = 500
-): Promise<{ success: boolean; insertedCount: number; error?: string }> {
+  batchSize: number = 200
+): Promise<{ success: boolean; insertedCount: number; error?: string; code?: string }> {
   if (!rows || rows.length === 0) {
     return { success: true, insertedCount: 0 };
   }
 
   let totalInserted = 0;
-  for (let i = 0; i < rows.length; i += batchSize) {
-    const chunk = rows.slice(i, i + batchSize);
+  let currentBatchSize = Math.max(50, batchSize);
+  let i = 0;
+
+  while (i < rows.length) {
+    const chunk = rows.slice(i, i + currentBatchSize);
     try {
       const { error } = await supabase
         .from(tableName)
         .upsert(chunk as any, { onConflict: onConflictKey });
 
       if (error) {
+        // Retry with smaller chunk if statement timeout (57014) occurs
+        const isTimeout =
+          error.code === '57014' ||
+          error.message?.toLowerCase().includes('statement timeout');
+        if (isTimeout && currentBatchSize > 50) {
+          currentBatchSize = Math.max(50, Math.floor(currentBatchSize / 2));
+          console.info(
+            `[Supabase] Timeout on "${tableName}", retrying with smaller batchSize=${currentBatchSize}...`
+          );
+          continue;
+        }
+        updateDiagnostic({ code: error.code, message: error.message });
         console.warn(`[Supabase] Batch upsert warning on table "${tableName}":`, error);
-        return { success: false, insertedCount: totalInserted, error: error.message };
+        return {
+          success: false,
+          insertedCount: totalInserted,
+          error: formatSupabaseError(error, `Gagal menyimpan batch ke ${tableName}`),
+          code: error.code,
+        };
       }
       totalInserted += chunk.length;
+      i += chunk.length;
     } catch (err: any) {
+      updateDiagnostic({ message: err?.message || 'Network exception' });
       console.warn(`[Supabase] Batch upsert exception on table "${tableName}":`, err);
-      return { success: false, insertedCount: totalInserted, error: err?.message || 'Network exception' };
+      return {
+        success: false,
+        insertedCount: totalInserted,
+        error: formatSupabaseError(err, `Gagal menyimpan batch ke ${tableName}`),
+      };
     }
   }
 
   return { success: true, insertedCount: totalInserted };
+}
+
+// 6b. Lightweight Manifest Format for SHPB/HPBS (avoids storing ~9 MB JSONB blobs in wilayah_datasets)
+export interface HpbsPeriodMeta {
+  id: string;
+  label: string;
+  shortLabel: string;
+  comparisonLabel: string;
+  commodityNotes?: Record<string, string>;
+  lastUpdated?: string;
+  recordCount: number;
+}
+
+export interface HpbsManifestPayload {
+  storageMode: 'granular_v1';
+  periodTitle: string;
+  activePeriodId: string;
+  commodityNotes?: Record<string, string>;
+  lastUpdated: string;
+  version?: string;
+  periodsMeta: HpbsPeriodMeta[];
+  totalRecords: number;
+}
+
+export function isHpbsManifest(payload: any): payload is HpbsManifestPayload {
+  return Boolean(
+    payload &&
+      typeof payload === 'object' &&
+      payload.storageMode === 'granular_v1' &&
+      Array.isArray(payload.periodsMeta)
+  );
+}
+
+// Fast FNV-1a 32-bit hash for detecting per-period SHPB changes without uploading unchanged periods
+const syncedHpbsPeriodHashes = new Map<string, string>();
+
+function computeHpbsPeriodHash(periodTitle: string, rows: HpbsPedagangRecordRow[]): string {
+  let hash = 2166136261;
+  const update = (str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+  };
+  update(periodTitle);
+  update(`|${rows.length}|`);
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    update(
+      `${r.respondent_id}|${r.kode_komoditas}|${r.m1_prev}|${r.m2_prev}|${r.m1_curr}|${r.m2_curr}|${r.geo_prev}|${r.geo_curr}|${r.rh}|${r.status}|${r.catatan_m1 || ''}|${r.catatan_m2 || ''}|${r.is_adjusted ? 1 : 0};`
+    );
+  }
+  return (hash >>> 0).toString(36) + ':' + rows.length;
+}
+
+function mapHpbsRecordToRow(
+  periodId: string,
+  periodTitle: string | null,
+  r: HpbsRespondentRecord,
+  nowIso: string
+): HpbsPedagangRecordRow {
+  return {
+    period_id: periodId,
+    period_title: periodTitle,
+    respondent_id: r.id || r.kodeResponden || `resp_${r.kabKotaId}_${r.kodeKomoditas}`,
+    kode_kabkota: r.kodeKabKota || mapRegionIdToKode(r.kabKotaId),
+    kabkota_name: r.kabKotaName,
+    kode_responden: r.kodeResponden || null,
+    responden_name: r.responden,
+    kode_komoditas: r.kodeKomoditas,
+    komoditas_name: r.komoditas,
+    kualitas: r.kualitas || null,
+    satuan_standar: r.satuanStandar || 'kg',
+    kuesioner: r.kuesioner || 'V-HPBS.1',
+    m1_prev: r.m1Prev || 0,
+    m2_prev: r.m2Prev || 0,
+    m1_curr: r.m1Curr || 0,
+    m2_curr: r.m2Curr || 0,
+    geo_prev: r.geoPrev || 0,
+    geo_curr: r.geoCurr || 0,
+    rh: r.rh || 100,
+    status: r.status || 'STABIL',
+    catatan_m1: r.catatanM1 || null,
+    catatan_m2: r.catatanM2 || null,
+    is_adjusted: r.isAdjusted ?? false,
+    updated_at: nowIso,
+  };
+}
+
+export function buildHpbsManifest(dataset: HpbsDataset): HpbsManifestPayload {
+  const activePeriodId = dataset.activePeriodId || dataset.periods?.[dataset.periods.length - 1]?.id || '2026-08';
+  let periodsMeta: HpbsPeriodMeta[] = [];
+
+  if (dataset.periods && dataset.periods.length > 0) {
+    periodsMeta = dataset.periods.map((p) => {
+      const formatted = formatPeriodLabelFromId(p.id);
+      const recs = Array.isArray(p.records) ? p.records : [];
+      return {
+        id: p.id,
+        label: p.label || formatted.label,
+        shortLabel: p.shortLabel || formatted.shortLabel,
+        comparisonLabel: p.comparisonLabel || (p.id === activePeriodId ? dataset.periodTitle : formatted.label),
+        commodityNotes: p.commodityNotes,
+        lastUpdated: p.lastUpdated || dataset.lastUpdated || new Date().toISOString(),
+        recordCount: recs.length,
+      };
+    });
+  } else {
+    const formatted = formatPeriodLabelFromId(activePeriodId);
+    periodsMeta = [
+      {
+        id: activePeriodId,
+        label: formatted.label,
+        shortLabel: formatted.shortLabel,
+        comparisonLabel: dataset.periodTitle || formatted.label,
+        commodityNotes: dataset.commodityNotes,
+        lastUpdated: dataset.lastUpdated || new Date().toISOString(),
+        recordCount: Array.isArray(dataset.records) ? dataset.records.length : 0,
+      },
+    ];
+  }
+
+  const totalRecords = periodsMeta.reduce((sum, p) => sum + p.recordCount, 0);
+  return {
+    storageMode: 'granular_v1',
+    periodTitle: dataset.periodTitle || periodsMeta[periodsMeta.length - 1]?.comparisonLabel || '',
+    activePeriodId,
+    commodityNotes: dataset.commodityNotes || {},
+    lastUpdated: dataset.lastUpdated || new Date().toISOString(),
+    version: dataset.version || '2.1.0',
+    periodsMeta,
+    totalRecords,
+  };
 }
 
 // 7. Full-Dataset Backup Table (wilayah_datasets)
@@ -846,6 +1005,9 @@ function isValidDatasetPayload(datasetType: DatasetType, payload: any): boolean 
     return Boolean(payload.regions && Object.keys(payload.regions).length > 0);
   }
   if (datasetType === 'hpbs') {
+    if (isHpbsManifest(payload)) {
+      return payload.periodsMeta.length > 0 || payload.totalRecords > 0;
+    }
     const hasRecords = Array.isArray(payload.records) && payload.records.length > 0;
     const hasPeriods = Array.isArray(payload.periods) && payload.periods.length > 0;
     return hasRecords || hasPeriods;
@@ -1127,6 +1289,13 @@ export async function loadWilayahDatasetsFromSupabase(
       loadBestForType('hpbs', true),
     ]);
 
+    // If HPBS is stored as a lightweight granular_v1 manifest, reconstruct full dataset from hpbs_pedagang_records
+    let resolvedHpbsPayload: any = hpbsRow?.payload;
+    if (hpbsRow && isHpbsManifest(hpbsRow.payload)) {
+      const reconstructed = await loadHpbsFromRecordsTable(hpbsRow.payload);
+      resolvedHpbsPayload = reconstructed || undefined;
+    }
+
     const rows: WilayahDatasetRow[] = [harmonisasiRow, ihkRow, hpbsRow].filter(
       Boolean
     ) as WilayahDatasetRow[];
@@ -1136,7 +1305,8 @@ export async function loadWilayahDatasetsFromSupabase(
       if (!allDatasetsByRegion[r.kode_kabkota]) {
         allDatasetsByRegion[r.kode_kabkota] = {} as Record<DatasetType, any>;
       }
-      allDatasetsByRegion[r.kode_kabkota][r.dataset_type] = r.payload;
+      allDatasetsByRegion[r.kode_kabkota][r.dataset_type] =
+        r.dataset_type === 'hpbs' ? resolvedHpbsPayload : r.payload;
     });
 
     const timestamps: Partial<Record<DatasetType, string>> = {};
@@ -1149,7 +1319,7 @@ export async function loadWilayahDatasetsFromSupabase(
       timestamps.ihk = ihkRow.updated_at;
       resolvedKodes.ihk = ihkRow.kode_kabkota;
     }
-    if (hpbsRow?.updated_at) {
+    if (hpbsRow?.updated_at && resolvedHpbsPayload) {
       timestamps.hpbs = hpbsRow.updated_at;
       resolvedKodes.hpbs = hpbsRow.kode_kabkota;
     }
@@ -1158,7 +1328,7 @@ export async function loadWilayahDatasetsFromSupabase(
       rows,
       harmonisasiPayload: harmonisasiRow?.payload,
       ihkPayload: ihkRow?.payload,
-      hpbsPayload: hpbsRow?.payload,
+      hpbsPayload: resolvedHpbsPayload,
       timestamps,
       resolvedKodes,
       allDatasetsByRegion,
@@ -1211,13 +1381,16 @@ function formatPeriodLabelFromId(periodId: string): { label: string; shortLabel:
 }
 
 /**
- * Fallback reconstruction of HpbsDataset from granular `hpbs_pedagang_records` table
- * when `wilayah_datasets` has no `hpbs` snapshot yet.
+ * Reconstruction of HpbsDataset from granular `hpbs_pedagang_records` table.
+ * When `manifest` (storageMode: 'granular_v1') is provided, metadata such as
+ * commodityNotes, activePeriodId, periodTitle, and empty periods are merged cleanly.
  */
-export async function loadHpbsFromRecordsTable(): Promise<HpbsDataset | null> {
+export async function loadHpbsFromRecordsTable(
+  manifest?: HpbsManifestPayload | null
+): Promise<HpbsDataset | null> {
   try {
     const allRows: HpbsPedagangRecordRow[] = [];
-    const pageSize = 1000;
+    let pageSize = 1000;
     let from = 0;
 
     while (true) {
@@ -1225,36 +1398,65 @@ export async function loadHpbsFromRecordsTable(): Promise<HpbsDataset | null> {
         .from('hpbs_pedagang_records')
         .select('*')
         .order('period_id', { ascending: true })
+        .order('respondent_id', { ascending: true })
+        .order('kode_komoditas', { ascending: true })
         .range(from, from + pageSize - 1);
 
       if (error) {
+        const isTimeout =
+          error.code === '57014' ||
+          error.message?.toLowerCase().includes('statement timeout');
+        if (isTimeout && pageSize > 250) {
+          pageSize = Math.max(250, Math.floor(pageSize / 2));
+          continue;
+        }
         console.debug('[Supabase] loadHpbsFromRecordsTable notice:', error);
         return null;
       }
       if (!data || data.length === 0) break;
       allRows.push(...(data as HpbsPedagangRecordRow[]));
       if (data.length < pageSize) break;
-      from += pageSize;
+      from += data.length;
     }
 
-    if (allRows.length === 0) return null;
+    if (allRows.length === 0 && (!manifest || manifest.periodsMeta.length === 0)) {
+      return null;
+    }
 
     const periodsMap = new Map<
       string,
-      { title?: string | null; updatedAt?: string; records: HpbsRespondentRecord[] }
+      {
+        title?: string | null;
+        updatedAt?: string;
+        records: HpbsRespondentRecord[];
+        rawRows: HpbsPedagangRecordRow[];
+      }
     >();
 
+    // Seed period buckets from manifest first so intentionally empty periods are preserved
+    if (manifest?.periodsMeta) {
+      manifest.periodsMeta.forEach((meta) => {
+        periodsMap.set(meta.id, {
+          title: meta.comparisonLabel,
+          updatedAt: meta.lastUpdated,
+          records: [],
+          rawRows: [],
+        });
+      });
+    }
+
     allRows.forEach((row) => {
-      const pId = row.period_id || '2026-09';
+      const pId = row.period_id || '2026-08';
       if (!periodsMap.has(pId)) {
         periodsMap.set(pId, {
           title: row.period_title,
           updatedAt: row.updated_at,
           records: [],
+          rawRows: [],
         });
       }
       const bucket = periodsMap.get(pId)!;
-      if (row.period_title) bucket.title = row.period_title;
+      if (row.period_title && !bucket.title) bucket.title = row.period_title;
       if (row.updated_at && (!bucket.updatedAt || row.updated_at > bucket.updatedAt)) {
         bucket.updatedAt = row.updated_at;
       }
@@ -1277,6 +1479,7 @@ export async function loadHpbsFromRecordsTable(): Promise<HpbsDataset | null> {
           ? 'TURUN'
           : 'STABIL';
 
+      bucket.rawRows.push(row);
       bucket.records.push({
         id: row.respondent_id,
         kodeKabKota: row.kode_kabkota,
@@ -1306,28 +1509,41 @@ export async function loadHpbsFromRecordsTable(): Promise<HpbsDataset | null> {
       });
     });
 
+    const manifestMetaMap = new Map<string, HpbsPeriodMeta>();
+    manifest?.periodsMeta?.forEach((m) => manifestMetaMap.set(m.id, m));
+
     const sortedPeriodIds = Array.from(periodsMap.keys()).sort();
+    syncedHpbsPeriodHashes.clear();
+
     const periods = sortedPeriodIds.map((pId) => {
       const info = periodsMap.get(pId)!;
+      const meta = manifestMetaMap.get(pId);
       const formatted = formatPeriodLabelFromId(pId);
+      const comparisonLabel = meta?.comparisonLabel || info.title || formatted.label;
+      syncedHpbsPeriodHashes.set(pId, computeHpbsPeriodHash(comparisonLabel, info.rawRows));
       return {
         id: pId,
-        label: formatted.label,
-        shortLabel: formatted.shortLabel,
-        comparisonLabel: info.title || formatted.label,
+        label: meta?.label || formatted.label,
+        shortLabel: meta?.shortLabel || formatted.shortLabel,
+        comparisonLabel,
         records: info.records,
-        lastUpdated: info.updatedAt || new Date().toISOString(),
+        commodityNotes: meta?.commodityNotes,
+        lastUpdated: meta?.lastUpdated || info.updatedAt || new Date().toISOString(),
       };
     });
 
-    const latestPeriod = periods[periods.length - 1];
+    const activePeriod =
+      (manifest?.activePeriodId && periods.find((p) => p.id === manifest.activePeriodId)) ||
+      periods[periods.length - 1];
+
     return {
-      periodTitle: latestPeriod.comparisonLabel,
-      records: latestPeriod.records,
+      periodTitle: manifest?.periodTitle || activePeriod.comparisonLabel,
+      records: activePeriod.records,
       periods,
-      activePeriodId: latestPeriod.id,
-      lastUpdated: latestPeriod.lastUpdated || new Date().toISOString(),
-      version: '2.1.0',
+      activePeriodId: activePeriod.id,
+      commodityNotes: manifest?.commodityNotes || {},
+      lastUpdated: manifest?.lastUpdated || activePeriod.lastUpdated || new Date().toISOString(),
+      version: manifest?.version || '2.1.0',
     };
   } catch (err) {
     console.debug('[Supabase] loadHpbsFromRecordsTable exception:', err);
@@ -1397,16 +1613,19 @@ export async function syncHarmonisasiToSupabase(
     });
   });
 
-  // 2. Run master payload upsert & granular batch upsert concurrently
-  const [wilayahRes, granularRes] = await Promise.all([
-    upsertWilayahDatasetDetailed(formattedKode, 'harmonisasi', datasets, formattedKode),
-    batchUpsertRows(
-      'harmonisasi_records',
-      rows,
-      'period_id,commodity_id,region_id',
-      500
-    ),
-  ]);
+  // 2. Run master payload upsert first, then granular batch upsert sequentially (prevents 57014 contention)
+  const wilayahRes = await upsertWilayahDatasetDetailed(
+    formattedKode,
+    'harmonisasi',
+    datasets,
+    formattedKode
+  );
+  const granularRes = await batchUpsertRows(
+    'harmonisasi_records',
+    rows,
+    'period_id,commodity_id,region_id',
+    250
+  );
 
   const success = wilayahRes.success;
   return {
@@ -1486,15 +1705,19 @@ export async function syncIhkToSupabase(
     });
   });
 
-  const [wilayahRes, granularRes] = await Promise.all([
-    upsertWilayahDatasetDetailed(formattedKode, 'ihk', dataset, formattedKode),
-    batchUpsertRows(
-      'ihk_inflasi_records',
-      rows,
-      'period_id,city_code,commodity_code',
-      500
-    ),
-  ]);
+  // Run sequentially with smaller batches to avoid Supabase statement_timeout (57014)
+  const wilayahRes = await upsertWilayahDatasetDetailed(
+    formattedKode,
+    'ihk',
+    dataset,
+    formattedKode
+  );
+  const granularRes = await batchUpsertRows(
+    'ihk_inflasi_records',
+    rows,
+    'period_id,city_code,commodity_code',
+    250
+  );
 
   const success = wilayahRes.success;
   return {
@@ -1507,83 +1730,134 @@ export async function syncIhkToSupabase(
 
 /**
  * Synchronize HPBS Relatif Harga (V-HPBS) 14 Kab/Kota to Supabase:
- * - Updates the master JSON payload in `wilayah_datasets`
- * - Upserts granular rows to `hpbs_pedagang_records` in batches of 500
+ * - Upserts ONLY changed period(s) to granular `hpbs_pedagang_records` sequentially (200 rows/batch, adaptive halving on timeout)
+ * - Writes a tiny lightweight manifest (`storageMode: 'granular_v1'`, < 3 KB) to `wilayah_datasets`
+ *   instead of storing a ~9 MB JSONB blob (eliminates HTTP 500 / 57014 statement timeout).
  */
 export async function syncHpbsToSupabase(
   dataset: HpbsDataset,
-  userKode: string
+  userKode: string,
+  options?: { forceFullSync?: boolean }
 ): Promise<{ success: boolean; rowsCount: number; updatedAt?: string; error?: string }> {
-  const formattedKode = formatKodeKabKota(userKode);
-  const rows: HpbsPedagangRecordRow[] = [];
-  const nowIso = new Date().toISOString();
+  if (!isSupabaseConfigured) {
+    const msg = formatSupabaseError({
+      message: SUPABASE_CONFIG_ISSUE || 'Konfigurasi Supabase belum lengkap',
+    });
+    updateDiagnostic({ status: undefined, code: 'ENV_MISSING', message: msg, transport: 'unconfigured' });
+    return { success: false, rowsCount: 0, error: msg };
+  }
 
-  // Collect records from all routine periods if available, or current records
-  const allRecordsMap = new Map<string, { periodId: string; record: HpbsRespondentRecord }>();
+  const formattedKode = formatKodeKabKota(userKode);
+  const nowIso = new Date().toISOString();
+  const activePeriodId = dataset.activePeriodId || '2026-08';
+
+  // 1. Group deduplicated granular rows per period
+  const periodRowsMap = new Map<string, { title: string; rows: HpbsPedagangRecordRow[] }>();
+
+  const registerPeriodRows = (periodId: string, title: string, records: HpbsRespondentRecord[]) => {
+    const dedup = new Map<string, HpbsPedagangRecordRow>();
+    records.forEach((r) => {
+      const row = mapHpbsRecordToRow(periodId, title || null, r, nowIso);
+      const uniqueKey = `${row.period_id}|${row.respondent_id}|${row.kode_komoditas}`;
+      dedup.set(uniqueKey, row);
+    });
+    periodRowsMap.set(periodId, {
+      title: title || formatPeriodLabelFromId(periodId).label,
+      rows: Array.from(dedup.values()),
+    });
+  };
 
   if (dataset.periods && dataset.periods.length > 0) {
     dataset.periods.forEach((p) => {
-      (p.records || []).forEach((r) => {
-        const key = `${p.id}_${r.id || r.kodeResponden}_${r.kodeKomoditas}`;
-        allRecordsMap.set(key, { periodId: p.id, record: r });
-      });
+      const recs = Array.isArray(p.records) ? p.records : [];
+      const title = p.comparisonLabel || (p.id === activePeriodId ? dataset.periodTitle : '') || p.label;
+      registerPeriodRows(p.id, title, recs);
     });
   }
 
-  // Also include active period records
-  const currentPeriodId = dataset.activePeriodId || '2026-08';
-  (dataset.records || []).forEach((r) => {
-    const key = `${currentPeriodId}_${r.id || r.kodeResponden}_${r.kodeKomoditas}`;
-    if (!allRecordsMap.has(key)) {
-      allRecordsMap.set(key, { periodId: currentPeriodId, record: r });
+  // Ensure active period records are included if periods array is empty or missing active period
+  if (!periodRowsMap.has(activePeriodId) && Array.isArray(dataset.records) && dataset.records.length > 0) {
+    registerPeriodRows(activePeriodId, dataset.periodTitle || '', dataset.records);
+  }
+
+  // 2. Determine which periods actually changed compared to last synced hashes
+  const nextHashes = new Map<string, string>();
+  const periodsToUpload: Array<{ periodId: string; rows: HpbsPedagangRecordRow[]; hash: string }> = [];
+  let totalRows = 0;
+
+  periodRowsMap.forEach(({ title, rows }, periodId) => {
+    totalRows += rows.length;
+    const hash = computeHpbsPeriodHash(title, rows);
+    nextHashes.set(periodId, hash);
+    if (options?.forceFullSync || syncedHpbsPeriodHashes.get(periodId) !== hash) {
+      periodsToUpload.push({ periodId, rows, hash });
     }
   });
 
-  allRecordsMap.forEach(({ periodId, record: r }) => {
-    rows.push({
-      period_id: periodId,
-      period_title: dataset.periodTitle || null,
-      respondent_id: r.id || r.kodeResponden || `resp_${r.kabKotaId}_${r.kodeKomoditas}`,
-      kode_kabkota: r.kodeKabKota || mapRegionIdToKode(r.kabKotaId),
-      kabkota_name: r.kabKotaName,
-      kode_responden: r.kodeResponden || null,
-      responden_name: r.responden,
-      kode_komoditas: r.kodeKomoditas,
-      komoditas_name: r.komoditas,
-      kualitas: r.kualitas || null,
-      satuan_standar: r.satuanStandar || 'kg',
-      kuesioner: r.kuesioner || 'V-HPBS.1',
-      m1_prev: r.m1Prev || 0,
-      m2_prev: r.m2Prev || 0,
-      m1_curr: r.m1Curr || 0,
-      m2_curr: r.m2Curr || 0,
-      geo_prev: r.geoPrev || 0,
-      geo_curr: r.geoCurr || 0,
-      rh: r.rh || 100,
-      status: r.status || 'STABIL',
-      catatan_m1: r.catatanM1 || null,
-      catatan_m2: r.catatanM2 || null,
-      is_adjusted: r.isAdjusted ?? false,
-      updated_at: nowIso,
-    });
-  });
+  // 3. Upsert changed periods sequentially in small chunks (prevents 57014 statement timeout)
+  let uploadedCount = 0;
+  for (const item of periodsToUpload) {
+    if (item.rows.length === 0) {
+      // Period explicitly emptied — clear its rows in Supabase
+      const delRes = await deleteHpbsPeriodFromSupabase(item.periodId);
+      if (!delRes.success) {
+        return {
+          success: false,
+          rowsCount: uploadedCount,
+          error: formatSupabaseError({ message: delRes.error }, `Gagal menghapus periode ${item.periodId}`),
+        };
+      }
+      syncedHpbsPeriodHashes.set(item.periodId, item.hash);
+      continue;
+    }
 
-  const [wilayahRes, granularRes] = await Promise.all([
-    upsertWilayahDatasetDetailed(formattedKode, 'hpbs', dataset, formattedKode),
-    batchUpsertRows(
+    const batchRes = await batchUpsertRows(
       'hpbs_pedagang_records',
-      rows,
+      item.rows,
       'period_id,respondent_id,kode_komoditas',
-      500
-    ),
-  ]);
+      200
+    );
+    if (!batchRes.success) {
+      return {
+        success: false,
+        rowsCount: uploadedCount + batchRes.insertedCount,
+        error: batchRes.error || `Gagal menyinkronkan periode SHPB ${item.periodId}`,
+      };
+    }
+    uploadedCount += batchRes.insertedCount;
+    syncedHpbsPeriodHashes.set(item.periodId, item.hash);
+  }
 
-  const success = wilayahRes.success;
+  // 4. Clean up periods that were removed from dataset.periods (only when we had previously synced them)
+  if (dataset.periods && dataset.periods.length > 0 && syncedHpbsPeriodHashes.size > 0) {
+    for (const prevPeriodId of Array.from(syncedHpbsPeriodHashes.keys())) {
+      if (!periodRowsMap.has(prevPeriodId)) {
+        const delRes = await deleteHpbsPeriodFromSupabase(prevPeriodId);
+        if (delRes.success) {
+          syncedHpbsPeriodHashes.delete(prevPeriodId);
+        }
+      }
+    }
+  }
+
+  // 5. Write lightweight manifest (< 3 KB) into wilayah_datasets to notify all devices & Realtime subscribers
+  const manifest = buildHpbsManifest(dataset);
+  const manifestRes = await upsertWilayahDatasetDetailed(
+    formattedKode,
+    'hpbs',
+    manifest,
+    formattedKode
+  );
+
+  if (manifestRes.success) {
+    nextHashes.forEach((h, pid) => syncedHpbsPeriodHashes.set(pid, h));
+  }
+
   return {
-    success,
-    rowsCount: rows.length,
-    updatedAt: wilayahRes.updatedAt,
-    error: wilayahRes.error || (success ? undefined : granularRes.error),
+    success: manifestRes.success,
+    rowsCount: periodsToUpload.length > 0 ? uploadedCount : totalRows,
+    updatedAt: manifestRes.updatedAt,
+    error: manifestRes.error,
   };
 }
 

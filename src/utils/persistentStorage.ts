@@ -6,6 +6,9 @@
 
 import {
   upsertWilayahDataset,
+  syncHpbsToSupabase,
+  isHpbsManifest,
+  loadHpbsFromRecordsTable,
   getCurrentUserRegionKode,
   supabase,
   DatasetType,
@@ -128,13 +131,19 @@ export async function savePersistentItem<T>(
     } catch (_) {}
   }
 
-  // Centralized Cloud Backend: Automatically upsert to Supabase table `wilayah_datasets` unless explicitly handled by caller
+  // Centralized Cloud Backend: Automatically upsert to Supabase unless explicitly handled by caller
   const datasetType = mapStorageKeyToDatasetType(key);
   if (datasetType && hasUserEdits && !skipCloudSync) {
     const regionKode = getCurrentUserRegionKode();
-    upsertWilayahDataset(regionKode, datasetType, data).catch((supaErr) => {
-      console.warn(`[PersistentStorage] Supabase upsert failed for ${regionKode}/${datasetType}:`, supaErr);
-    });
+    if (datasetType === 'hpbs') {
+      syncHpbsToSupabase(data as any, regionKode).catch((supaErr) => {
+        console.warn(`[PersistentStorage] Supabase SHPB sync failed for ${regionKode}:`, supaErr);
+      });
+    } else {
+      upsertWilayahDataset(regionKode, datasetType, data).catch((supaErr) => {
+        console.warn(`[PersistentStorage] Supabase upsert failed for ${regionKode}/${datasetType}:`, supaErr);
+      });
+    }
   }
 
   return idbSuccess;
@@ -208,6 +217,17 @@ export async function loadPersistentItem<T>(key: string): Promise<StoredItem<T> 
       const { data, error } = await query.maybeSingle();
 
       if (!error && data && data.payload) {
+        if (datasetType === 'hpbs' && isHpbsManifest(data.payload)) {
+          const reconstructed = await loadHpbsFromRecordsTable(data.payload);
+          if (!reconstructed) return null;
+          return {
+            key,
+            data: reconstructed as unknown as T,
+            lastModified: data.updated_at ? new Date(data.updated_at).getTime() : Date.now(),
+            hasUserEdits: true,
+            version: 1,
+          };
+        }
         return {
           key,
           data: data.payload as T,
