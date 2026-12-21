@@ -1192,6 +1192,5 @@ export {
   parseExcelFile,
   downloadMonthlySingleSheetTemplate,
   downloadMonthly4SheetTemplate,
+  downloadMonthly5SheetTemplate,
 } from './excelParser';
-
-export { downloadMonthly4SheetTemplate as downloadMonthly5SheetTemplate } from './excelParser';

@@ -80,8 +80,9 @@ export interface SupabaseDiagnostic {
 }
 
 // Smart fetch: tries direct Supabase first; if blocked by ISP/DNS/firewall/CORS (TypeError: Failed to fetch),
-// transparently falls back to same-origin proxy `/api/supabase-proxy/*`.
+// transparently falls back to same-origin proxy `/api/supabase-proxy/*` when available.
 let preferSupabaseProxy = false;
+let proxyUnavailable = false;
 let lastSupabaseDiagnostic: SupabaseDiagnostic = {
   url: SUPABASE_URL,
   transport: isSupabaseConfigured ? 'direct' : 'unconfigured',
@@ -106,7 +107,7 @@ export function getSupabaseConnectionInfo() {
     configIssue: SUPABASE_CONFIG_ISSUE,
     transport: (!isSupabaseConfigured
       ? 'unconfigured'
-      : preferSupabaseProxy
+      : preferSupabaseProxy && !proxyUnavailable
       ? 'proxy'
       : 'direct') as 'direct' | 'proxy' | 'unconfigured',
     lastDiagnostic: { ...lastSupabaseDiagnostic },
@@ -116,8 +117,9 @@ export function getSupabaseConnectionInfo() {
 export function formatSupabaseError(error: any, fallbackContext?: string): string {
   const parts: string[] = [];
   const diag = lastSupabaseDiagnostic;
-  const status = error?.status ?? diag.status;
-  const code = error?.code ?? diag.code;
+  const errorStatus = typeof error?.status === 'number' ? error.status : undefined;
+  const status = errorStatus ?? (diag.status && diag.status >= 400 ? diag.status : undefined);
+  const code = error?.code ?? (diag.status && diag.status >= 400 ? diag.code : undefined);
   const rawMessage =
     (typeof error === 'string' ? error : error?.message) ||
     diag.message ||
@@ -133,7 +135,7 @@ export function formatSupabaseError(error: any, fallbackContext?: string): strin
   const prefix = parts.length > 0 ? `[${parts.join(' • ')}] ` : '';
   const modeLabel = !isSupabaseConfigured
     ? 'env belum lengkap'
-    : preferSupabaseProxy
+    : preferSupabaseProxy && !proxyUnavailable
     ? 'via proxy'
     : 'koneksi langsung';
 
@@ -180,25 +182,32 @@ function recordResponseDiagnostic(res: Response, transport: 'direct' | 'proxy') 
 async function fetchViaProxy(
   proxyUrl: string,
   input: RequestInfo | URL,
-  init?: RequestInit
+  init?: RequestInit,
+  originalDirectErr?: any
 ): Promise<Response> {
   const proxyInit = await buildProxyRequestInit(input, init);
   const proxyRes = await fetch(proxyUrl, proxyInit);
   const contentType = proxyRes.headers.get('content-type') || '';
   if (proxyRes.status === 404 && !contentType.includes('application/json')) {
     preferSupabaseProxy = false;
-    const msg = `Endpoint proxy /api/supabase-proxy tidak ditemukan (HTTP 404) dan akses langsung browser ke ${SUPABASE_URL} gagal.`;
+    proxyUnavailable = true;
+    const directReason = originalDirectErr?.message || 'Koneksi jaringan gagal / terblokir';
+    const msg = `Koneksi langsung ke ${SUPABASE_URL} gagal (${directReason}). Proxy cadangan /api/supabase-proxy juga tidak tersedia di server ini (HTTP 404).`;
     updateDiagnostic({
-      status: 404,
-      statusText: 'Not Found',
+      status: 502,
+      statusText: 'Network Error',
+      code: 'PROXY_UNAVAILABLE',
       message: msg,
-      transport: 'proxy',
+      transport: 'direct',
     });
-    return new Response(JSON.stringify({ message: msg, targetUrl: SUPABASE_URL }), {
+    return new Response(JSON.stringify({ message: msg, targetUrl: SUPABASE_URL, code: 'PROXY_UNAVAILABLE' }), {
       status: 502,
       headers: { 'Content-Type': 'application/json' },
     });
   }
+  // Proxy responded properly (JSON or non-404 status), safe to remember it for blocked networks
+  preferSupabaseProxy = true;
+  proxyUnavailable = false;
   recordResponseDiagnostic(proxyRes, 'proxy');
   return proxyRes;
 }
@@ -214,10 +223,24 @@ const smartSupabaseFetch: typeof fetch = async (input, init) => {
   const canProxy =
     typeof window !== 'undefined' &&
     Boolean(SUPABASE_URL) &&
-    urlStr.startsWith(SUPABASE_URL);
+    urlStr.startsWith(SUPABASE_URL) &&
+    !proxyUnavailable;
 
   if (!canProxy) {
-    return fetch(input, init);
+    try {
+      const directRes = await fetch(input, init);
+      recordResponseDiagnostic(directRes, 'direct');
+      return directRes;
+    } catch (directErr: any) {
+      updateDiagnostic({
+        status: undefined,
+        statusText: undefined,
+        code: 'NETWORK_ERROR',
+        message: directErr?.message || 'Koneksi langsung ke Supabase gagal',
+        transport: 'direct',
+      });
+      throw directErr;
+    }
   }
 
   const proxyUrl = `/api/supabase-proxy${urlStr.slice(SUPABASE_URL.length)}`;
@@ -231,17 +254,24 @@ const smartSupabaseFetch: typeof fetch = async (input, init) => {
     recordResponseDiagnostic(directRes, 'direct');
     return directRes;
   } catch (directErr: any) {
-    preferSupabaseProxy = true;
-    updateDiagnostic({
-      status: undefined,
-      statusText: undefined,
-      message: directErr?.message || 'Koneksi langsung gagal, beralih ke proxy',
-      transport: 'proxy',
-    });
-    console.info(
-      '[Supabase] Koneksi langsung browser gagal, beralih ke proxy server (/api/supabase-proxy)...'
-    );
-    return fetchViaProxy(proxyUrl, input, init);
+    // Quick single retry on direct connection before falling back to proxy (handles transient tab/HTTP2 resets)
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const retryRes = await fetch(input, init);
+      recordResponseDiagnostic(retryRes, 'direct');
+      return retryRes;
+    } catch (retryErr: any) {
+      updateDiagnostic({
+        status: undefined,
+        statusText: undefined,
+        message: retryErr?.message || directErr?.message || 'Koneksi langsung gagal, beralih ke proxy',
+        transport: 'proxy',
+      });
+      console.info(
+        '[Supabase] Koneksi langsung browser gagal, beralih ke proxy server (/api/supabase-proxy)...'
+      );
+      return fetchViaProxy(proxyUrl, input, init, retryErr || directErr);
+    }
   }
 };
 

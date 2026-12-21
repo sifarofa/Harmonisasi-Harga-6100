@@ -1617,7 +1617,7 @@ export default function App() {
                   {(() => {
                     const info = getSupabaseConnectionInfo();
                     const parts = [`URL: ${info.url}`, `Jalur: ${info.transport}`];
-                    if (info.lastDiagnostic.status) {
+                    if (info.lastDiagnostic.status && info.lastDiagnostic.status >= 400) {
                       parts.push(`Status: HTTP ${info.lastDiagnostic.status}`);
                     }
                     if (info.lastDiagnostic.code) {

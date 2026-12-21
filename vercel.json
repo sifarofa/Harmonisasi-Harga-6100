@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/supabase-proxy/:path*",
+      "destination": "/api/supabase-proxy?__path=:path*"
+    }
+  ]
+}

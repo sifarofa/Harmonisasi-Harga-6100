@@ -24,6 +24,7 @@ import {
   MessageSquare,
   Minus,
   Plus,
+  Printer,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -59,6 +60,11 @@ import { HpbsImportModal } from './HpbsImportModal';
 import { HpbsPriceAdjustmentModal } from './HpbsPriceAdjustmentModal';
 import { HpbsStabilitySeriesView } from './HpbsStabilitySeriesView';
 import { DataPaginationBar, QuickViewOption } from './DataPaginationBar';
+import {
+  exportHpbsAgregatToPdf,
+  exportHpbsMatriksToPdf,
+  exportHpbsRespondenToPdf,
+} from '../utils/hpbsPdfExport';
 
 interface HpbsAnalysisViewProps {
   dataset: HpbsDataset;
@@ -652,6 +658,70 @@ export const HpbsAnalysisView: React.FC<HpbsAnalysisViewProps> = ({
     setTimeout(() => setAdjustmentToast(null), 4000);
   };
 
+  const buildActiveFilterSummary = (): string => {
+    const parts: string[] = [];
+    if (selectedRegionId !== 'all') {
+      const regName = DEFAULT_REGIONS.find((r) => r.id === selectedRegionId)?.name || selectedRegionId;
+      parts.push(`Wilayah: ${regName}`);
+    }
+    if (selectedQuestionnaire !== 'all') parts.push(`Kuesioner: ${selectedQuestionnaire}`);
+    if (selectedStatus !== 'all') parts.push(`Status: ${selectedStatus}`);
+    if (searchQuery.trim()) parts.push(`Pencarian: "${searchQuery.trim()}"`);
+    return parts.length > 0 ? parts.join(' | ') : 'Semua Data';
+  };
+
+  const getCurrentPeriodTitle = (): string => {
+    const currentPeriod = effectivePeriods.find((p) => p.id === dataset.activePeriodId);
+    return currentPeriod ? currentPeriod.label : dataset.periodTitle || 'SHPB Kalbar';
+  };
+
+  const handleExportAgregatPdf = () => {
+    if (sortedAggregations.length === 0) {
+      setAdjustmentToast('Tidak ada data agregat untuk dicetak ke PDF.');
+      setTimeout(() => setAdjustmentToast(null), 3000);
+      return;
+    }
+    exportHpbsAgregatToPdf(sortedAggregations, {
+      periodTitle: getCurrentPeriodTitle(),
+      filterDescription: buildActiveFilterSummary(),
+    });
+    setAdjustmentToast(`✓ File PDF Agregat Se-Kalbar (${sortedAggregations.length} komoditas) berhasil dibuat!`);
+    setTimeout(() => setAdjustmentToast(null), 3500);
+  };
+
+  const handleExportMatriksPdf = () => {
+    if (filteredAggregations.length === 0) {
+      setAdjustmentToast('Tidak ada data matriks untuk dicetak ke PDF.');
+      setTimeout(() => setAdjustmentToast(null), 3000);
+      return;
+    }
+    exportHpbsMatriksToPdf(filteredAggregations, {
+      periodTitle: getCurrentPeriodTitle(),
+      filterDescription: buildActiveFilterSummary(),
+    });
+    setAdjustmentToast(`✓ File PDF Matriks 14 Kab/Kota (${filteredAggregations.length} komoditas) berhasil dibuat!`);
+    setTimeout(() => setAdjustmentToast(null), 3500);
+  };
+
+  const handleExportRespondenPdf = () => {
+    if (sortedRecords.length === 0) {
+      setAdjustmentToast('Tidak ada data responden untuk dicetak ke PDF.');
+      setTimeout(() => setAdjustmentToast(null), 3000);
+      return;
+    }
+    const regionName =
+      selectedRegionId !== 'all'
+        ? DEFAULT_REGIONS.find((r) => r.id === selectedRegionId)?.name
+        : 'Semua Kab/Kota (Se-Kalbar)';
+    exportHpbsRespondenToPdf(sortedRecords, {
+      periodTitle: getCurrentPeriodTitle(),
+      regionName,
+      filterDescription: buildActiveFilterSummary(),
+    });
+    setAdjustmentToast(`✓ File PDF Detail Responden (${sortedRecords.length} baris) berhasil dibuat!`);
+    setTimeout(() => setAdjustmentToast(null), 3500);
+  };
+
   // Handle price adjustment on a respondent record
   const handleSaveAdjustment = (
     recordId: string,
@@ -1049,16 +1119,28 @@ export const HpbsAnalysisView: React.FC<HpbsAnalysisViewProps> = ({
       {/* VIEW A: AGREGAT SE-KALIMANTAN BARAT (PER KOMODITAS) */}
       {activeSubTab === 'agregat_kalbar' && (
         <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
-          <div className="p-4 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
+          <div className="p-4 border-b border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
             <div className="flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-emerald-600" />
-              <h3 className="text-sm font-bold text-slate-800">
-                Tabel Agregat Relatif Harga Kalimantan Barat per Komoditas
-              </h3>
+              <Building2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <div>
+                <h3 className="text-sm font-bold text-slate-800">
+                  Tabel Agregat Relatif Harga Kalimantan Barat per Komoditas
+                </h3>
+                <span className="text-[11px] text-slate-500">
+                  Rata-rata Geometri Gabungan Seluruh Kab/Kota
+                </span>
+              </div>
             </div>
-            <span className="text-xs text-slate-500">
-              Rata-rata Geometri Gabungan Seluruh Kab/Kota
-            </span>
+            <button
+              type="button"
+              id="btn-pdf-hpbs-agregat"
+              onClick={handleExportAgregatPdf}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-all shadow-2xs cursor-pointer active:scale-95 shrink-0"
+              title="Cetak / Unduh PDF Agregat Relatif Harga Se-Kalbar (A4 Landscape)"
+            >
+              <Printer className="w-3.5 h-3.5 text-rose-600" />
+              <span>Cetak PDF</span>
+            </button>
           </div>
 
           <div className="overflow-x-auto">
@@ -1433,6 +1515,16 @@ export const HpbsAnalysisView: React.FC<HpbsAnalysisViewProps> = ({
                     <span>Filter ({filteredAggregations.length})</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  id="btn-pdf-hpbs-matriks"
+                  onClick={handleExportMatriksPdf}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-all shadow-2xs cursor-pointer active:scale-95"
+                  title="Cetak / Unduh PDF Matriks 14 Kab/Kota (A4 Landscape)"
+                >
+                  <Printer className="w-3.5 h-3.5 text-rose-600" />
+                  <span>Cetak PDF</span>
+                </button>
               </div>
             </div>
           </div>
@@ -1593,6 +1685,16 @@ export const HpbsAnalysisView: React.FC<HpbsAnalysisViewProps> = ({
                     <span>Filter ({quickFilteredRecords.length})</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  id="btn-pdf-hpbs-responden"
+                  onClick={handleExportRespondenPdf}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-all shadow-2xs cursor-pointer active:scale-95"
+                  title="Cetak / Unduh PDF Detail Responden Pedagang (A4 Landscape)"
+                >
+                  <Printer className="w-3.5 h-3.5 text-rose-600" />
+                  <span>Cetak PDF</span>
+                </button>
               </div>
             </div>
           </div>

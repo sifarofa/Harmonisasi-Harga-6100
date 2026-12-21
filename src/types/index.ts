@@ -10,10 +10,11 @@ export type PriceLevel =
 
 export interface RegionalHarmonization {
   status: PriceStatus;                 // Default / Konsumen / Eceran status
-  produsenDesaStatus?: PriceStatus;    // 1. Harga Produsen Perdesaan (Petani / Peternak / HPG)
+  produsenDesaStatus?: PriceStatus;    // 1. Harga Produsen Perdesaan (Petani / Peternak / HPG / HD)
   konsumenDesaStatus?: PriceStatus;    // 2. Harga Konsumen Perdesaan (Warung / Pasar Desa / HKD)
   perdaganganBesarStatus?: PriceStatus;// 3. Harga Perdagangan Besar (Distributor / Pasar Induk / HPB)
   konsumenStatus?: PriceStatus;        // 4. Harga Konsumen (Eceran Perkotaan / HK)
+  shpStatus?: PriceStatus;             // 5. Survei Harga Produsen (SHP)
 
   // Backwards compatibility aliases
   produsenStatus?: PriceStatus;        // Alias for produsenDesaStatus
@@ -24,6 +25,7 @@ export interface RegionalHarmonization {
   hkd?: string | number;               // Harga Konsumen Perdesaan
   hpb?: string | number;               // Harga Perdagangan Besar
   hk?: string | number;                // Harga Konsumen
+  shp?: string | number;               // Survei Harga Produsen (SHP)
   catatan?: string;
   dynamicNotes?: string;               // Catatan dinamis harmonisasi wilayah
 }
@@ -43,6 +45,7 @@ export interface CommodityRecord {
   overallKonsumenDesaStatus?: PriceStatus;     // 2. Harga Konsumen Perdesaan
   overallPerdaganganBesarStatus?: PriceStatus; // 3. Harga Perdagangan Besar
   overallKonsumenStatus?: PriceStatus;         // 4. Harga Konsumen
+  overallShpStatus?: PriceStatus;              // 5. Survei Harga Produsen (SHP)
 
   // Backwards compatibility aliases
   overallProdusenStatus?: PriceStatus;

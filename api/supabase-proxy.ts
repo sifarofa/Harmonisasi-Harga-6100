@@ -38,6 +38,26 @@ async function readRawBody(req: IncomingMessage & { body?: any }): Promise<Uint8
   return new Uint8Array(Buffer.concat(chunks));
 }
 
+function buildUpstreamPath(rawUrl: string, query?: Record<string, string | string[]>): string {
+  // Case 1: Rewritten via vercel.json to /api/supabase-proxy?__path=...
+  const parsed = new URL(rawUrl, 'http://localhost');
+  const rewrittenPath = parsed.searchParams.get('__path') || (Array.isArray(query?.__path) ? query?.__path.join('/') : query?.__path);
+  if (rewrittenPath) {
+    parsed.searchParams.delete('__path');
+    const qs = parsed.searchParams.toString();
+    const normalized = rewrittenPath.startsWith('/') ? rewrittenPath : `/${rewrittenPath}`;
+    return `${normalized}${qs ? `?${qs}` : ''}`;
+  }
+
+  // Case 2: Direct path /api/supabase-proxy/rest/v1/...
+  if (parsed.pathname.startsWith('/api/supabase-proxy')) {
+    const rest = parsed.pathname.slice('/api/supabase-proxy'.length) || '/';
+    return `${rest.startsWith('/') ? rest : `/${rest}`}${parsed.search}`;
+  }
+
+  return `${parsed.pathname}${parsed.search}`;
+}
+
 export default async function handler(
   req: IncomingMessage & { query?: Record<string, string | string[]>; body?: any },
   res: ServerResponse
@@ -55,17 +75,7 @@ export default async function handler(
     return;
   }
 
-  const rawUrl = req.url || '/';
-  let upstreamPath = rawUrl;
-  if (upstreamPath.startsWith('/api/supabase-proxy')) {
-    upstreamPath = upstreamPath.slice('/api/supabase-proxy'.length) || '/';
-  } else if (req.query?.path) {
-    const pathParts = Array.isArray(req.query.path) ? req.query.path.join('/') : req.query.path;
-    const qIdx = rawUrl.indexOf('?');
-    const queryStr = qIdx >= 0 ? rawUrl.slice(qIdx) : '';
-    upstreamPath = `/${pathParts}${queryStr}`;
-  }
-
+  const upstreamPath = buildUpstreamPath(req.url || '/', req.query);
   const targetUrl = `${SUPABASE_TARGET_URL}${upstreamPath.startsWith('/') ? '' : '/'}${upstreamPath}`;
 
   const forwardHeaders: Record<string, string> = {};

@@ -23,7 +23,7 @@ import { MonthlyHarmonizationDataset, PriceStatus, RegionInfo } from '../types';
 import {
   computeOverallStatus,
   detectMonthInfo,
-  downloadMonthly4SheetTemplate,
+  downloadMonthly5SheetTemplate,
   downloadMonthlySingleSheetTemplate,
   exportHarmonizationToExcel,
   parseExcelFile,
@@ -253,7 +253,8 @@ export const DataManagementModal: React.FC<DataManagementModalProps> = ({
           setImportMonthLabel(singleDataset.monthLabel);
           if (result.sheetCount > 1) {
             setImportSuccessInfo(
-              `File terdeteksi sebagai 1 periode (${singleDataset.monthLabel}) yang menggabungkan ${result.sheetCount} sheet tingkat harga (HD, HKD, HPB, HK) dengan total ${singleDataset.commodities.length} komoditas.`
+              result.message ||
+                `File terdeteksi sebagai 1 periode (${singleDataset.monthLabel}) yang menggabungkan ${result.sheetCount} sheet level harga (HK, HPB, SHP, HD, HKD) dengan total ${singleDataset.commodities.length} komoditas.`
             );
           } else {
             setImportSuccessInfo(
@@ -808,39 +809,36 @@ export const DataManagementModal: React.FC<DataManagementModalProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        downloadMonthly4SheetTemplate(
-                          importMonthLabel || datasets[0]?.monthLabel || 'Januari 2024',
-                          datasets[0]?.commodities || MASTER_COMMODITIES as any,
+                        downloadMonthly5SheetTemplate(
+                          importMonthLabel || datasets[datasets.length - 1]?.monthLabel || 'September 2026',
+                          datasets[datasets.length - 1]?.commodities || MASTER_COMMODITIES as any,
                           regions
                         )
                       }
-                      title="Download template 1 bulan dengan 4 sheet tingkat harga (HD, HKD, HPB, HK)"
+                      title="Download template 1 bulan dengan 5 sheet level harga (HK, HPB, SHP, HD, HKD)"
                       className="px-2 py-1 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded text-[11px] font-semibold hover:bg-emerald-100 flex items-center gap-1 cursor-pointer transition-colors"
                     >
                       <Download className="w-3 h-3 text-emerald-700" />
-                      <span>Template 4 Level (4 Sheet)</span>
+                      <span>Template 5 Level (5 Sheet)</span>
                     </button>
                   </div>
                 </div>
                 <div className="text-[11px] text-slate-600 space-y-1.5 leading-relaxed">
                   <p>
-                    • <strong>Format Bulanan (4 Sheet / 4 Level):</strong> 1 file Excel untuk 1 periode bulan yang berisi 4 sheet tingkat harga:
+                    • <strong>Format Bulanan (5 Sheet / 5 Level Harga):</strong> 1 file Excel untuk 1 periode bulan yang berisi 5 sheet level harga:
                     <span className="inline-flex gap-1 ml-1 flex-wrap">
-                      <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px] font-bold">HD</code> (Produsen Desa),
-                      <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px] font-bold">HKD</code> (Konsumen Desa),
-                      <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px] font-bold">HPB</code> (Grosir/Besar), dan
-                      <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px] font-bold">HK</code> (Konsumen/Eceran).
+                      <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px] font-bold">HK</code> (Konsumen / 5 Kota IHK + Kalbar),
+                      <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px] font-bold">HPB</code> (Perdagangan Besar),
+                      <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px] font-bold">SHP</code> (Harga Produsen),
+                      <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px] font-bold">HD</code> (Produsen Perdesaan), dan
+                      <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px] font-bold">HKD</code> (Konsumen Perdesaan).
                     </span>
-                    <span className="text-slate-500 italic block mt-0.5">*(Tidak memerlukan sheet Rekap karena sistem otomatis mengonsolidasi seluruh level harga)*</span>
                   </p>
                   <p>
-                    • <strong>Otomatisasi Penuh oleh Sistem:</strong> Begitu file bulanan diimpor, sistem secara otomatis menggabungkan seluruh level harga, memperbarui deret waktu (<em>Time Series</em>), menyusun <em>Matriks Lintas Bulan</em>, mendiagnosis transmisi harga hulu-ke-hilir, dan menghitung volatilitas.
+                    • <strong>Struktur Baris Template:</strong> Baris 1 judul <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px]">ARAH PERUBAHAN HARGA [BULAN TAHUN]</code> + keterangan <code className="text-rose-700 font-bold">Isian: stabil naik turun</code>, baris 3 kode wilayah (<code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px]">6100</code>–<code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px]">6172</code>), baris 4 header <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px]">No.</code>, <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px]">Komoditi</code>, wilayah, dan <code className="bg-slate-200 px-1 py-0.2 rounded font-mono text-[10px]">Keterangan</code>.
                   </p>
                   <p>
-                    • <strong>Header Kolom di Setiap Sheet:</strong> <code className="bg-slate-200 px-1 py-0.5 rounded font-mono text-[10px]">No.</code>, <code className="bg-slate-200 px-1 py-0.5 rounded font-mono text-[10px]">Komoditas</code>, <code className="bg-slate-200 px-1 py-0.5 rounded font-mono text-[10px]">Kategori</code>, <code className="bg-slate-200 px-1 py-0.5 rounded font-mono text-[10px] font-bold text-slate-800">Kalbar</code>, diikuti 14 nama Kabupaten/Kota, dan <code className="bg-slate-200 px-1 py-0.5 rounded font-mono text-[10px]">Catatan</code>.
-                  </p>
-                  <p>
-                    • <strong>Status Nilai Sel:</strong> <code className="text-emerald-800 font-bold bg-emerald-50 px-1 py-0.2 rounded border border-emerald-200">STABIL</code> (atau 0), <code className="text-rose-800 font-bold bg-rose-50 px-1 py-0.2 rounded border border-rose-200">NAIK</code> (atau 1), <code className="text-blue-800 font-bold bg-blue-50 px-1 py-0.2 rounded border border-blue-200">TURUN</code> (atau -1), dan <code className="font-mono font-bold bg-slate-200 px-1 py-0.2 rounded text-slate-800">-</code> untuk wilayah nihil/tanpa komoditas.
+                    • <strong>Status Nilai Sel (Dropdown Excel):</strong> <code className="text-emerald-800 font-bold bg-emerald-50 px-1 py-0.2 rounded border border-emerald-200">Stabil</code> (atau 0), <code className="text-rose-800 font-bold bg-rose-50 px-1 py-0.2 rounded border border-rose-200">Naik</code> (atau 1), <code className="text-blue-800 font-bold bg-blue-50 px-1 py-0.2 rounded border border-blue-200">Turun</code> (atau -1), dan kosongkan sel (atau <code className="font-mono font-bold bg-slate-200 px-1 py-0.2 rounded text-slate-800">-</code>) jika tidak ada data/komoditas.
                   </p>
                 </div>
               </div>

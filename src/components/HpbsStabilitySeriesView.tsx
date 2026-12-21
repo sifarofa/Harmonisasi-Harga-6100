@@ -15,6 +15,7 @@ import {
   Layers,
   MapPin,
   Minus,
+  Printer,
   Search,
   SlidersHorizontal,
   TrendingDown,
@@ -31,6 +32,7 @@ import {
   computeStabilityAnalysis,
   exportHpbsStabilityToExcel,
 } from '../utils/hpbsAnalysis';
+import { exportHpbsStabilityToPdf } from '../utils/hpbsPdfExport';
 import { DataPaginationBar, QuickViewOption } from './DataPaginationBar';
 
 interface HpbsStabilitySeriesViewProps {
@@ -272,6 +274,19 @@ export const HpbsStabilitySeriesView: React.FC<HpbsStabilitySeriesViewProps> = (
     exportHpbsStabilityToExcel(filteredAnalyses, activeRegionName);
   };
 
+  const handleExportPdf = () => {
+    const filterParts: string[] = [];
+    if (commodityFilter !== 'ALL') filterParts.push(`Komoditas: ${commodityFilter}`);
+    if (stabilityFilter !== 'ALL') filterParts.push(`Status: ${stabilityFilter}`);
+    if (questionnaireFilter !== 'ALL') filterParts.push(`Kuesioner: ${questionnaireFilter}`);
+    if (searchQuery.trim()) filterParts.push(`Pencarian: "${searchQuery.trim()}"`);
+
+    exportHpbsStabilityToPdf(sortedAnalyses, periods, {
+      scopeLabel: activeRegionName,
+      filterDescription: filterParts.length > 0 ? filterParts.join(' | ') : 'Semua Komoditas & Status',
+    });
+  };
+
   return (
     <div className="space-y-4">
       {/* Top Scope & Controls Bar */}
@@ -382,7 +397,7 @@ export const HpbsStabilitySeriesView: React.FC<HpbsStabilitySeriesViewProps> = (
           </div>
 
           {/* Export and Info Actions */}
-          <div className="flex items-center gap-2 w-full md:w-auto justify-end">
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto justify-end">
             <button
               id="btn-export-stability"
               onClick={handleExportExcel}
@@ -391,6 +406,16 @@ export const HpbsStabilitySeriesView: React.FC<HpbsStabilitySeriesViewProps> = (
             >
               <Download className="w-3.5 h-3.5 text-emerald-700" />
               <span>Export Series Excel</span>
+            </button>
+            <button
+              type="button"
+              id="btn-pdf-hpbs-series"
+              onClick={handleExportPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors shadow-xs cursor-pointer active:scale-95"
+              title="Cetak / Unduh PDF Series Bulanan & Stabilitas RH (A4 Landscape)"
+            >
+              <Printer className="w-3.5 h-3.5 text-rose-600" />
+              <span>Cetak PDF</span>
             </button>
           </div>
         </div>
